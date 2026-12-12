@@ -93,14 +93,14 @@ async function readJson(url: string, timeoutMs: number): Promise<unknown> {
   }
 }
 
-async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
+async function getJson(url: string, timeoutMs = 8000, attempts = 3): Promise<unknown> {
   let last: Error = new Error("erreur");
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await readJson(url, timeoutMs);
     } catch (error) {
       last = error instanceof Error ? error : new Error("erreur");
-      if (!last.message.includes("limite de débit") || attempt === 2) break;
+      if (!last.message.includes("limite de débit") || attempt === attempts - 1) break;
       await new Promise((resolve) => setTimeout(resolve, 1_200 * (attempt + 1)));
     }
   }
@@ -425,6 +425,103 @@ function geckoPrices(payload: unknown): Record<string, string> {
   if (typeof payload !== "object" || payload === null) return {};
   const attrs = (payload as { data?: { attributes?: { token_prices?: Record<string, string> } } }).data?.attributes?.token_prices;
   return attrs ?? {};
+}
+
+const GECKO_POOLS = "https://api.geckoterminal.com/api/v2/networks/solana/pools/multi";
+
+function holdKey(mint: string): string {
+  return mint.trim();
+}
+
+/** Held names first: one batched pair quote, then the pool fallback. Cache is only used when both miss. */
+export async function quoteHeld(holds: { mint: string; pair: string | null }[]): Promise<Map<string, MarkQuote>> {
+  const out = new Map<string, MarkQuote>();
+  const byPair = new Map<string, string>();
+  for (const hold of holds) {
+    const mint = holdKey(hold.mint);
+    const pair = hold.pair?.trim() ?? "";
+    if (!isPubkey(mint) || !isPubkey(pair)) continue;
+    byPair.set(pair, mint);
+  }
+  const pairIds = [...byPair.keys()];
+  if (pairIds.length > 0) {
+    try {
+      const payload = await getJson(`${DEX}/latest/dex/pairs/solana/${pairIds.join(",")}`, 8000, 2);
+      const at = Date.now();
+      for (const row of pairsFrom(payload)) {
+        const pair = row.pairAddress ?? "";
+        const mint = byPair.get(pair) ?? holdKey(row.baseToken?.address ?? "");
+        const price = Number(row.priceUsd);
+        if (!isPubkey(mint) || !(price > 0) || !holds.some((hold) => holdKey(hold.mint) === mint)) continue;
+        rememberMark(mint, price, pair, at);
+        out.set(mint, { price, pair, at, source: "dex" });
+      }
+    } catch {
+      /* try the pool endpoint before any cached print */
+    }
+  }
+  const missingPairs = pairIds.filter((pair) => {
+    const mint = byPair.get(pair);
+    return mint != null && !out.has(mint);
+  });
+  if (missingPairs.length > 0) {
+    try {
+      const payload = await getJson(`${GECKO_POOLS}/${missingPairs.join(",")}`, 8000, 2);
+      const data = (typeof payload === "object" && payload !== null ? (payload as { data?: unknown[] }).data : undefined) ?? [];
+      const at = Date.now();
+      for (const item of data) {
+        if (typeof item !== "object" || item === null) continue;
+        const attrs = (item as { attributes?: Record<string, unknown> }).attributes ?? {};
+        const pair = String(attrs.address ?? "");
+        const mint = byPair.get(pair);
+        const price = Number(attrs.base_token_price_usd);
+        if (!mint || !(price > 0)) continue;
+        rememberMark(mint, price, pair, at);
+        out.set(mint, { price, pair, at, source: "gecko" });
+      }
+    } catch {
+      /* cached marks stay labeled with their real age */
+    }
+  }
+  const unresolved = [...new Set(holds.map((hold) => holdKey(hold.mint)).filter((mint) => isPubkey(mint) && !out.has(mint)))];
+  if (unresolved.length > 0) {
+    try {
+      const best = new Map<string, SlimPair>();
+      absorb(await getJson(`${DEX}/tokens/v1/solana/${unresolved.join(",")}`, 8000, 2), best, true, unresolved.length);
+      const at = Date.now();
+      for (const mint of unresolved) {
+        const pair = best.get(mint);
+        const price = Number(pair?.priceUsd);
+        if (!pair || !(price > 0)) continue;
+        rememberMark(mint, price, pair.pairAddress, at);
+        out.set(mint, { price, pair: pair.pairAddress, at, source: "dex" });
+      }
+    } catch {
+      /* the pair endpoints already failed; cache is the next print */
+    }
+  }
+  for (const hold of holds) {
+    const mint = holdKey(hold.mint);
+    if (!isPubkey(mint) || out.has(mint)) continue;
+    const cached = markCache.get(mint);
+    if (cached) out.set(mint, { ...cached, source: "cache" });
+  }
+  const missing = holds.map((hold) => holdKey(hold.mint)).filter((mint) => isPubkey(mint) && !out.has(mint));
+  if (missing.length > 0) {
+    try {
+      const prices = geckoPrices(await getJson(`${GECKO_PRICE}/${missing.join(",")}`, 8000, 2));
+      const at = Date.now();
+      for (const mint of missing) {
+        const price = Number(prices[mint]);
+        if (!(price > 0)) continue;
+        rememberMark(mint, price, "", at);
+        out.set(mint, { price, pair: "", at, source: "gecko" });
+      }
+    } catch {
+      /* stored mark remains, labeled last by the desk */
+    }
+  }
+  return out;
 }
 
 /** Latest mid for open positions. A DexScreener 429 falls back to the scan cache, then GeckoTerminal. */

@@ -166,6 +166,7 @@ button { cursor: pointer; }
 .book th { text-align: left; color: var(--muted); font-weight: 400; font-size: 10px; letter-spacing: 0.08em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .book td { padding: 8px; border-bottom: 1px solid rgba(120, 160, 220, 0.08); white-space: nowrap; }
 .book .sym { color: var(--cyan); }
+.stale { color: var(--yellow); }
 .lower { display: grid; grid-template-columns: 1.45fr 0.9fr; gap: 12px; min-height: 300px; }
 .chart-card, .term { padding: 12px 12px 8px; display: flex; flex-direction: column; min-height: 300px; }
 .chart-head, .term-head { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; }

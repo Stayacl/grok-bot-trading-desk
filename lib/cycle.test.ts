@@ -92,12 +92,22 @@ async function paperScenario(): Promise<void> {
     assert.ok(Number(open.rows[0].fees_usd) > 0);
     const cash = await query(`SELECT cash_usd FROM bot_state WHERE id = 1`);
     assert.ok(Number(cash.rows[0].cash_usd) < 30);
+    await runCycle(db, { fullScan: true });
+    const once = await query(`SELECT id FROM positions WHERE status = 'open' AND mint = $1`, [MINT]);
+    assert.equal(once.rowCount, 1);
+    const openDesk = await loadDesk();
+    assert.equal(openDesk.positions.length, 1);
+    assert.ok(Math.abs(openDesk.realizedPnl + openDesk.unrealizedPnl - openDesk.totalPnl) < 1e-6);
+    assert.ok(Math.abs(openDesk.totalPnl - (openDesk.equity - openDesk.startEquity)) < 1e-6);
 
     price = 0.0008;
     await runCycle(db, { fullScan: false });
     const closed = await query(`SELECT status, close_reason FROM positions`);
     assert.equal(closed.rows[0].status, "closed");
     assert.match(String(closed.rows[0].close_reason), /stop/);
+    const closedDesk = await loadDesk();
+    assert.equal(closedDesk.positions.length, 0);
+    assert.ok(Math.abs(closedDesk.realizedPnl + closedDesk.unrealizedPnl - closedDesk.totalPnl) < 1e-6);
 
     const view = await readWalletView();
     const desk = await loadDesk();

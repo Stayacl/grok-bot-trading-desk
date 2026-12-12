@@ -88,6 +88,7 @@ type OpenPosition = {
   takeProfits: number[];
   priceAgeSec: number | null;
   priceSource: string;
+  stale: boolean;
 };
 
 function usd(value: number, digits = 2): string {
@@ -317,7 +318,7 @@ export default function Desk() {
                       <td className={row.pnlPct >= 0 ? "up" : "down"}>{row.pnlPct >= 0 ? "+" : ""}{row.pnlPct.toFixed(1)}%</td>
                       <td>{usd(row.fees)}</td>
                       <td>{held(row.heldSec)}</td>
-                      <td className="fine">{row.priceSource} · {priceAge(row.priceAgeSec)}</td>
+                      <td className={row.stale ? "stale" : "fine"}>{row.priceSource} · {priceAge(row.priceAgeSec)}{row.stale ? " · STALE" : ""}</td>
                     </tr>
                   ))}
                 </tbody>

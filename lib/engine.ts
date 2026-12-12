@@ -10,7 +10,7 @@ import {
   type Settings,
 } from "./logic";
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
-import { fetchPrices, fetchSolPrice, scanMarket } from "./scanner";
+import { fetchSolPrice, quoteHeld, scanMarket } from "./scanner";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -227,15 +227,15 @@ async function createPending(db: Db, input: {
 async function manageOpen(db: Db, settings: Settings, now: number) {
   const rows = await openPositions(db);
   if (rows.length === 0) return;
-  const prices = await fetchPrices(rows.map((row) => row.mint));
+  const prices = await quoteHeld(rows.map((row) => ({ mint: row.mint, pair: row.pair_address })));
   if (prices.size === 0) {
     await log(db, "SKIP", "prix indisponibles (cache vide)");
     return;
   }
   for (const row of rows) {
     if (row.manage_after && new Date(row.manage_after).getTime() > now) continue;
-    const quote = prices.get(row.mint);
-    if (!quote) continue;
+    const quote = prices.get(row.mint.trim());
+    if (!quote || now - quote.at > 120_000) continue;
     await db.query(`INSERT INTO price_ticks (mint, price) VALUES ($1, $2)`, [row.mint, quote.price]);
     const action = managePosition(toBook(row), quote.price, now, settings);
     if (action.kind === "hold") {
@@ -313,7 +313,7 @@ async function maybeEnter(db: Db, settings: Settings) {
     await log(db, "SKIP", "aucun jeton VALIDÉ à prendre");
     return;
   }
-  const openMints = new Set(rows.map((row) => row.mint));
+  const openMints = new Set(rows.map((row) => row.mint.trim()));
   const recent = await db.query(
     `SELECT mint FROM trades WHERE side = 'BUY' AND at > now() - interval '30 minutes'`,
   );
@@ -323,11 +323,12 @@ async function maybeEnter(db: Db, settings: Settings) {
   let opened = 0;
   for (const pick of picks) {
     const symbol = String(pick.symbol);
-    const mint = String(pick.mint);
+    const mint = String(pick.mint).trim();
     if (openMints.has(mint)) {
       await skip(db, symbol, "already in position");
       continue;
     }
+    openMints.add(mint);
     if (cooldown.has(mint) || waiting.has(mint)) {
       await skip(db, symbol, "cooldown");
       continue;
@@ -390,7 +391,13 @@ async function maybeEnter(db: Db, settings: Settings) {
       maxRoundTripPct: settings.maxRoundTripPct,
     });
     if (!plan.ok) {
+      openMints.delete(mint);
       await skip(db, symbol, skipReason(plan.reason), fitted);
+      continue;
+    }
+    const held = await db.query(`SELECT id FROM positions WHERE status = 'open' AND mint = $1 LIMIT 1`, [mint]);
+    if ((held.rowCount ?? 0) > 0) {
+      await skip(db, symbol, "already in position");
       continue;
     }
   if (settings.liveEnabled) {

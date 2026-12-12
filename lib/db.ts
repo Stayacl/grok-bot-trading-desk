@@ -146,7 +146,7 @@ export async function withLock<T>(fn: (db: Db) => Promise<T>): Promise<{ ok: tru
   const locked = await db.query(
     `UPDATE cycle_lock
      SET owner = $1, until = now() + interval '3 minutes'
-     WHERE id = 1 AND (until IS NULL OR until < now() OR owner = $1)
+     WHERE id = 1 AND (until IS NULL OR until < now())
      RETURNING id`,
     [owner],
   );

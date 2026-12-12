@@ -2,7 +2,8 @@ import { planExit, priceForNet } from "./costs";
 import { ensureDb, query } from "./db";
 import { DEFAULT_SETTINGS, type Settings } from "./logic";
 import { loadSettings } from "./engine";
-import { quoteMints, type MarkQuote } from "./scanner";
+import { reconcilePnl } from "./pnl";
+import { quoteHeld, type MarkQuote } from "./scanner";
 import { secretFlags } from "./wallet";
 
 export type OpenPosition = {
@@ -26,6 +27,7 @@ export type OpenPosition = {
   takeProfits: number[];
   priceAgeSec: number | null;
   priceSource: "dex" | "cache" | "gecko" | "last";
+  stale: boolean;
 };
 
 export type DeskPayload = {
@@ -128,7 +130,8 @@ function markPosition(item: Record<string, unknown>, settings: Settings, quote: 
   const openedMs = item.opened_at ? new Date(String(item.opened_at)).getTime() : now;
   const done = n(item.tp_done);
   const takeProfits = settings.takeProfitLadder.slice(done).map((rung) => priceForNet(exitInput, rung)).filter((price) => price > 0);
-  const ageSec = quote ? Math.max(0, (now - quote.at) / 1000) : item.opened_at ? Math.max(0, (now - openedMs) / 1000) : null;
+  const ageSec = quote ? Math.max(0, (now - quote.at) / 1000) : null;
+  const value = exit ? exit.proceeds : cost;
   return {
     id: String(item.id),
     mode: String(item.mode),
@@ -138,7 +141,7 @@ function markPosition(item: Record<string, unknown>, settings: Settings, quote: 
     entry: n(item.entry_price),
     mark,
     size: cost,
-    value: exit ? Math.max(0, exit.proceeds) : 0,
+    value,
     pnl,
     pnlPct: cost > 0 ? (pnl / cost) * 100 : 0,
     fees: n(item.fees_usd),
@@ -150,6 +153,7 @@ function markPosition(item: Record<string, unknown>, settings: Settings, quote: 
     takeProfits,
     priceAgeSec: ageSec,
     priceSource: quote?.source ?? "last",
+    stale: ageSec == null || ageSec > 120,
   };
 }
 
@@ -169,7 +173,9 @@ export async function loadDesk(): Promise<DeskPayload> {
      FROM positions WHERE status = 'open'
      ORDER BY opened_at ASC`,
   );
-  const quotes = await quoteMints(openRows.rows.map((item) => String(item.mint)), 12_000).catch(() => new Map<string, MarkQuote>());
+  const quotes = await quoteHeld(openRows.rows.map((item) => ({ mint: String(item.mint), pair: item.pair_address ? String(item.pair_address) : null }))).catch(
+    () => new Map<string, MarkQuote>(),
+  );
   const now = Date.now();
   for (const item of openRows.rows) {
     const quote = quotes.get(String(item.mint));
@@ -178,14 +184,14 @@ export async function loadDesk(): Promise<DeskPayload> {
     if (quote.pair) item.pair_address = quote.pair;
     await query(`UPDATE positions SET mark_price = $2 WHERE id = $1`, [item.id, quote.price]).catch(() => undefined);
   }
-  const positions: OpenPosition[] = openRows.rows.map((item) => markPosition(item, settings, quotes.get(String(item.mint)) ?? null, now));
-  const unrealizedPnl = positions.reduce((sum, item) => sum + item.pnl, 0);
-  const markedValue = positions.reduce((sum, item) => sum + Math.max(0, item.value), 0);
-  const openExposure = positions.reduce((sum, item) => sum + item.size, 0);
-  const equity = cash + markedValue;
+  const positions: OpenPosition[] = openRows.rows.map((item) => markPosition(item, settings, quotes.get(String(item.mint).trim()) ?? null, now));
+  const start = settings.startingEquityUsd || 10_000;
+  const pnl = reconcilePnl({
+    cash,
+    startEquity: start,
+    open: positions.map((item) => ({ cost: item.size, value: item.value })),
+  });
   const feeSum = await query(`SELECT COALESCE(SUM(fees_usd), 0) AS v FROM trades`);
-  const realizedQ = await query(`SELECT COALESCE(SUM(pnl_usd), 0) AS v FROM trades WHERE side = 'SELL'`);
-  const realizedPnl = n(realizedQ.rows[0]?.v);
   const statsQ = await query(
     `SELECT
        COUNT(*) FILTER (WHERE side = 'BUY') AS buys,
@@ -215,17 +221,15 @@ export async function loadDesk(): Promise<DeskPayload> {
     `SELECT id, side, symbol, size_usd, price_usd, reason, created_at FROM pending_orders WHERE status = 'pending' ORDER BY id ASC`,
   );
   const sig = signalQ.rows[0];
-  const start = settings.startingEquityUsd || 10_000;
-  const totalPnl = equity - start;
   const equityCurve = curveQ.rows.map((item) => ({
     t: new Date(String(item.at)).getTime(),
     equity: n(item.equity_usd),
   }));
-  equityCurve.push({ t: now, equity });
+  equityCurve.push({ t: now, equity: pnl.equity });
   const lastCurve = curveQ.rows.at(-1);
   const lastCurveAt = lastCurve ? new Date(String(lastCurve.at)).getTime() : 0;
   if (now - lastCurveAt > 15_000) {
-    await query(`INSERT INTO equity_points (equity_usd, cash_usd) VALUES ($1, $2)`, [equity, cash]).catch(() => undefined);
+    await query(`INSERT INTO equity_points (equity_usd, cash_usd) VALUES ($1, $2)`, [pnl.equity, cash]).catch(() => undefined);
   }
   const position = positions[0] ?? null;
   return {
@@ -239,14 +243,14 @@ export async function loadDesk(): Promise<DeskPayload> {
       sol: row.sol_balance == null ? null : n(row.sol_balance),
       usdc: row.usdc_balance == null ? null : n(row.usdc_balance),
     },
-    equity,
+    equity: pnl.equity,
     cash,
     startEquity: start,
-    realizedPnl,
-    unrealizedPnl,
-    totalPnl,
-    openExposure,
-    pnlPct: start > 0 ? (equity / start - 1) * 100 : 0,
+    realizedPnl: pnl.realizedPnl,
+    unrealizedPnl: pnl.unrealizedPnl,
+    totalPnl: pnl.totalPnl,
+    openExposure: pnl.openExposure,
+    pnlPct: start > 0 ? (pnl.equity / start - 1) * 100 : 0,
     equityCurve,
     tradeCount: buys,
     wins,
