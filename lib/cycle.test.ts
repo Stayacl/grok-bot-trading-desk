@@ -26,6 +26,7 @@ async function paperScenario(): Promise<void> {
   const { readWalletView } = await import("./wallet");
   await resetDbForTests();
   await ensureDb();
+  await query(`UPDATE settings SET max_position_pct = 0.25, max_open_positions = 4, scan_interval_sec = 300 WHERE id = 1`);
   await query(`
     TRUNCATE positions, trades, logs, pending_orders, candidates, equity_points, price_ticks RESTART IDENTITY
   `);

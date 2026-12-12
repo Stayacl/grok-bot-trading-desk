@@ -58,6 +58,9 @@ export type DeskPayload = {
   positions: OpenPosition[];
   position: OpenPosition | null;
   logs: { at: string; action: string; symbol: string | null; message: string; size: number | null; pnl: number | null }[];
+  feed: { at: string; action: string; symbol: string | null; message: string; pnl: number | null; count: number }[];
+  closed: { symbol: string; pnl: number; at: string; reason: string }[];
+  avgHoldSec: number | null;
   pending: { id: string; side: string; symbol: string; size: number; price: number; reason: string; ageSec: number }[];
   settings: Settings;
   scanning: boolean;
@@ -104,6 +107,9 @@ export function emptyDesk(error: string): DeskPayload {
     positions: [],
     position: null,
     logs: [],
+    feed: [],
+    closed: [],
+    avgHoldSec: null,
     pending: [],
     settings: DEFAULT_SETTINGS,
     scanning: false,
@@ -215,7 +221,10 @@ export async function loadDesk(): Promise<DeskPayload> {
   );
   const curveQ = await query(`SELECT at, equity_usd FROM equity_points ORDER BY id ASC LIMIT 160`);
   const logsQ = await query(
-    `SELECT at, action, symbol, message, size_usd, pnl_usd FROM logs ORDER BY id DESC LIMIT 18`,
+    `SELECT at, action, symbol, message, size_usd, pnl_usd FROM logs ORDER BY id DESC LIMIT 60`,
+  );
+  const closedQ = await query(
+    `SELECT symbol, pnl_usd, at, reason FROM trades WHERE side = 'SELL' ORDER BY id DESC LIMIT 12`,
   );
   const pendingQ = await query(
     `SELECT id, side, symbol, size_usd, price_usd, reason, created_at FROM pending_orders WHERE status = 'pending' ORDER BY id ASC`,
@@ -232,6 +241,33 @@ export async function loadDesk(): Promise<DeskPayload> {
     await query(`INSERT INTO equity_points (equity_usd, cash_usd) VALUES ($1, $2)`, [pnl.equity, cash]).catch(() => undefined);
   }
   const position = positions[0] ?? null;
+  const chronological = [...logsQ.rows].reverse();
+  const feed: DeskPayload["feed"] = [];
+  for (const item of chronological) {
+    const action = String(item.action);
+    const symbol = item.symbol ? String(item.symbol) : null;
+    const message = String(item.message);
+    const pnl = item.pnl_usd == null ? null : n(item.pnl_usd);
+    const at = new Date(String(item.at)).toISOString();
+    const reason = message.replace(/^skip\s+\S+:\s*/, "");
+    const prev = feed[feed.length - 1];
+    const sameSkip = prev && prev.action === "SKIP" && action === "SKIP" && prev.message.replace(/^skip\s+\S+:\s*/, "") === reason;
+    if (sameSkip && prev) {
+      prev.count += 1;
+      prev.at = at;
+      prev.symbol = null;
+      prev.message = reason;
+      prev.pnl = pnl ?? prev.pnl;
+    } else if (prev && prev.action === action && prev.message === message && prev.symbol === symbol) {
+      prev.count += 1;
+      prev.at = at;
+      prev.pnl = pnl ?? prev.pnl;
+    } else {
+      feed.push({ at, action, symbol, message, pnl, count: 1 });
+    }
+  }
+  feed.reverse();
+  const avgHoldSec = positions.length > 0 ? positions.reduce((sum, item) => sum + item.heldSec, 0) / positions.length : null;
   return {
     ok: true,
     error: null,
@@ -283,7 +319,7 @@ export async function loadDesk(): Promise<DeskPayload> {
       : null,
     positions,
     position,
-    logs: logsQ.rows.reverse().map((item) => ({
+    logs: chronological.map((item) => ({
       at: new Date(String(item.at)).toISOString(),
       action: String(item.action),
       symbol: item.symbol ? String(item.symbol) : null,
@@ -291,6 +327,14 @@ export async function loadDesk(): Promise<DeskPayload> {
       size: item.size_usd == null ? null : n(item.size_usd),
       pnl: item.pnl_usd == null ? null : n(item.pnl_usd),
     })),
+    feed,
+    closed: closedQ.rows.map((item) => ({
+      symbol: String(item.symbol),
+      pnl: n(item.pnl_usd),
+      at: new Date(String(item.at)).toISOString(),
+      reason: String(item.reason ?? ""),
+    })),
+    avgHoldSec,
     pending: pendingQ.rows.map((item) => ({
       id: String(item.id),
       side: String(item.side),

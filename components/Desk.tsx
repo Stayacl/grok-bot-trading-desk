@@ -1,71 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import CandleChart from "./CandleChart";
 import SettingsPanel from "./SettingsPanel";
-import Wheel from "./Wheel";
+import type { ComponentProps } from "react";
 
-type Settings = {
-  scanIntervalSec: number;
-  minLiquidityUsd: number;
-  minAgeHours: number;
-  maxAgeDays: number;
-  riskPct: number;
-  maxPositionPct: number;
-  stopLossPct: number;
-  takeProfitLadder: number[];
-  takeProfitFractions: number[];
-  trailingActivatePct: number;
-  trailingDistancePct: number;
-  timeStopSec: number;
-  slippageBps: number;
-  liveEnabled: boolean;
-  autoApprove: boolean;
-  capitalCapUsd: number;
-  maxOpenPositions: number;
-  startingEquityUsd: number;
-  killed: boolean;
-  defaultSwapFeePct: number;
-  baseFeeLamports: number;
-  priorityFeeLamports: number;
-  platformFeePct: number;
-  maxRoundTripPct: number;
-};
-
-type DeskData = {
-  ok: boolean;
-  error: string | null;
-  killed: boolean;
-  mode: "paper" | "live";
-  liveReady: { wallet: boolean; rpc: boolean };
-  wallet: { address: string | null; sol: number | null; usdc: number | null };
-  equity: number;
-  cash: number;
-  startEquity: number;
-  realizedPnl: number;
-  unrealizedPnl: number;
-  totalPnl: number;
-  openExposure: number;
-  pnlPct: number;
-  equityCurve: { t: number; equity: number }[];
-  tradeCount: number;
-  wins: number;
-  losses: number;
-  winRate: number;
-  bestTrade: number;
-  totalFees: number;
-  stats: { scanned: number; eligible: number; validated: number; blocked: number; sentiment: number; fresh: number };
-  wheel: { symbol: string; verdict: string; changeH1: number }[];
-  signal: { symbol: string; mint: string; price: number; changeH1: number; reason: string; ageSec: number | null } | null;
-  positions: OpenPosition[];
-  position: OpenPosition | null;
-  logs: { at: string; action: string; symbol: string | null; message: string; size: number | null; pnl: number | null }[];
-  pending: { id: string; side: string; symbol: string; size: number; price: number; reason: string; ageSec: number }[];
-  settings: Settings;
-  scanning: boolean;
-  lastError: string | null;
-  viewer?: string;
-};
+type Settings = ComponentProps<typeof SettingsPanel>["settings"];
 
 type OpenPosition = {
   id: string;
@@ -81,7 +21,6 @@ type OpenPosition = {
   pnlPct: number;
   fees: number;
   breakeven: number;
-  fill: number;
   openedAt: string;
   heldSec: number;
   stop: number;
@@ -91,63 +30,132 @@ type OpenPosition = {
   stale: boolean;
 };
 
-function usd(value: number, digits = 2): string {
+type FeedItem = {
+  at: string;
+  action: string;
+  symbol: string | null;
+  message: string;
+  pnl: number | null;
+  count: number;
+};
+
+type DeskData = {
+  ok: boolean;
+  error: string | null;
+  killed: boolean;
+  mode: "paper" | "live";
+  liveReady: { wallet: boolean; rpc: boolean };
+  equity: number;
+  cash: number;
+  startEquity: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  totalPnl: number;
+  openExposure: number;
+  pnlPct: number;
+  equityCurve: { t: number; equity: number }[];
+  tradeCount: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  bestTrade: number;
+  totalFees: number;
+  stats: { scanned: number; eligible: number; validated: number; blocked: number; fresh: number };
+  signal: { symbol: string; mint: string; price: number; changeH1: number; reason: string; ageSec: number | null } | null;
+  positions: OpenPosition[];
+  position: OpenPosition | null;
+  feed: FeedItem[];
+  closed: { symbol: string; pnl: number; at: string; reason: string }[];
+  avgHoldSec: number | null;
+  pending: { id: string; side: string; symbol: string; size: number; price: number; reason: string; ageSec: number }[];
+  settings: Settings;
+  scanning: boolean;
+  lastScanAt: string | null;
+  lastError: string | null;
+  viewer?: string;
+};
+
+function money(value: number): string {
   const sign = value < 0 ? "-" : "";
-  return `${sign}$${Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  const abs = Math.abs(value);
+  const body = abs >= 10_000 ? `$${(abs / 1000).toFixed(1)}k` : abs >= 1000 ? `$${(abs / 1000).toFixed(2)}k` : `$${abs.toFixed(2)}`;
+  return sign + body;
 }
 
-function ago(sec: number | null): string {
-  if (sec == null || sec < 0) return "à l'instant";
-  if (sec < 60) return `il y a ${Math.round(sec)} s`;
-  if (sec < 3600) return `il y a ${Math.round(sec / 60)} min`;
-  return `il y a ${Math.round(sec / 3600)} h`;
+function usd(value: number): string {
+  const sign = value < 0 ? "-" : "";
+  return `${sign}$${Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function held(sec: number): string {
+function tiny(price: number): string {
+  if (!(price > 0)) return "—";
+  if (price >= 1) return price.toFixed(2);
+  if (price >= 0.01) return price.toPrecision(3);
+  const fixed = price.toFixed(12);
+  const zeros = fixed.match(/^0\.0+/)?.[0].length ?? 2;
+  const count = zeros - 2;
+  if (count < 3) return price.toPrecision(3);
+  const rest = fixed.slice(zeros).replace(/0+$/, "").slice(0, 3) || "0";
+  const sub = "₀₁₂₃₄₅₆₇₈₉";
+  const mark = String(count).split("").map((digit) => sub[Number(digit)]).join("");
+  return `0.0${mark}${rest}`;
+}
+
+function held(sec: number | null): string {
+  if (sec == null) return "—";
   const m = Math.max(0, Math.round(sec / 60));
   if (m < 60) return `${m}m`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-function priceAge(sec: number | null): string {
-  if (sec == null) return "—";
-  if (sec < 90) return `${Math.round(sec)}s`;
-  if (sec < 3600) return `${Math.round(sec / 60)}m`;
-  return `${Math.round(sec / 3600)}h`;
+function countdown(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function initials(symbol: string): string {
+  const clean = symbol.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase();
+  return clean || "•";
+}
+
+function hue(symbol: string): number {
+  return [...symbol].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 360;
 }
 
 function Spark({ points }: { points: { t: number; equity: number }[] }) {
-  if (points.length < 2) return null;
-  const w = 220;
-  const h = 46;
+  if (points.length < 2) return <div className="spark empty" />;
+  const w = 280;
+  const h = 72;
   const ys = points.map((point) => point.equity);
   const min = Math.min(...ys);
   const max = Math.max(...ys);
   const span = max - min || 1;
-  const d = points
-    .map((point, index) => {
-      const x = (index / (points.length - 1)) * w;
-      const y = h - ((point.equity - min) / span) * (h - 4) - 2;
-      return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  const coords = points.map((point, index) => {
+    const x = (index / (points.length - 1)) * w;
+    const y = h - ((point.equity - min) / span) * (h - 8) - 4;
+    return [x, y] as const;
+  });
+  const d = coords.map(([x, y], index) => `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
   const up = ys[ys.length - 1] >= ys[0];
+  const color = up ? "var(--green)" : "var(--red)";
+  const area = `${d} L${w},${h} L0,${h} Z`;
   return (
-    <svg className="spark" viewBox={`0 0 ${w} ${h}`} aria-hidden>
-      <path d={d} fill="none" stroke={up ? "var(--green)" : "var(--red)"} strokeWidth="2" />
+    <svg className="spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+      <path d={area} fill={color} opacity="0.12" />
+      <path d={d} fill="none" stroke={color} strokeWidth="2" />
     </svg>
   );
-}
-
-function clock(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 export default function Desk() {
   const [desk, setDesk] = useState<DeskData | null>(null);
   const [open, setOpen] = useState(false);
   const [fault, setFault] = useState<string | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [flash, setFlash] = useState<"up" | "down" | null>(null);
+  const [hotIds, setHotIds] = useState<string[]>([]);
+  const prev = useRef<{ equity: number; ids: string } | null>(null);
 
   const refresh = async () => {
     const res = await fetch("/api/desk", { cache: "no-store" });
@@ -160,7 +168,9 @@ export default function Desk() {
       return;
     }
     setFault(null);
-    setDesk((await res.json()) as DeskData);
+    const next = (await res.json()) as DeskData;
+    setDesk(next);
+    setFetchedAt(Date.now());
   };
 
   useEffect(() => {
@@ -173,9 +183,32 @@ export default function Desk() {
       }
     };
     void tick();
-    const id = setInterval(() => void tick(), 12_000);
-    return () => { stop = true; clearInterval(id); };
+    const id = setInterval(() => void tick(), 5_000);
+    const clock = setInterval(() => setNow(Date.now()), 1_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+      clearInterval(clock);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!desk) return;
+    const ids = desk.positions.map((row) => row.id).join(",");
+    const previous = prev.current;
+    prev.current = { equity: desk.equity, ids };
+    if (!previous) return;
+    if (previous.equity === desk.equity && previous.ids === ids) return;
+    setFlash(desk.equity >= previous.equity ? "up" : "down");
+    const prevSet = new Set(previous.ids.split(",").filter(Boolean));
+    const nextSet = new Set(ids.split(",").filter(Boolean));
+    setHotIds([...nextSet].filter((id) => !prevSet.has(id)).concat([...prevSet].filter((id) => !nextSet.has(id))));
+    const timer = setTimeout(() => {
+      setFlash(null);
+      setHotIds([]);
+    }, 1400);
+    return () => clearTimeout(timer);
+  }, [desk]);
 
   const kill = async () => {
     await fetch("/api/kill", { method: "POST" });
@@ -188,15 +221,14 @@ export default function Desk() {
   };
 
   const data = desk;
-  const pnlClass = (data?.pnlPct ?? 0) >= 0 ? "up" : "down";
+  const up = (data?.totalPnl ?? 0) >= 0;
+  const updatedSec = fetchedAt == null ? null : Math.max(0, Math.round((now - fetchedAt) / 1000));
+  const lastScan = data?.lastScanAt ? new Date(data.lastScanAt).getTime() : 0;
+  const nextMs = data ? Math.max(0, data.settings.scanIntervalSec * 1000 - (now - lastScan)) : 0;
   const focus = data?.position ?? null;
-  const chartMint = focus?.mint ?? data?.signal?.mint ?? null;
-  const chartPair = focus?.pair ?? null;
-  const chartSymbol = focus?.symbol ?? data?.signal?.symbol ?? "—";
-  const sells = data?.logs.filter((row) => row.action === "SELL").length ?? 0;
 
   return (
-    <main className="app">
+    <main className={`terminal ${flash ? `flash-${flash}` : ""}`}>
       <header className="topbar">
         <div className="brand">
           <svg className="logo" viewBox="0 0 64 64" aria-hidden>
@@ -204,163 +236,173 @@ export default function Desk() {
             <ellipse cx="23" cy="32" rx="7" ry="10" fill="#07090f" />
             <ellipse cx="43" cy="32" rx="7" ry="10" fill="#07090f" />
           </svg>
-          <div>
+          <div className="brand-copy">
             <h1><span>Grok Bot</span> <em>Trading Desk</em></h1>
-            <p className="sub">SOLANA · MEMECOINS · SPOT · {data?.mode === "live" ? "RÉEL" : "PAPIER"}</p>
+            <p className="sub">SOLANA · MEMECOINS · SPOT</p>
           </div>
         </div>
-        <div className="equity-wrap">
-          <div className="equity">{usd(data?.equity ?? 10_000)}</div>
-          <Spark points={data?.equityCurve ?? []} />
-          <div className="kpis">
-            <div><span>REALIZED</span><b className={(data?.realizedPnl ?? 0) >= 0 ? "up" : "down"}>{usd(data?.realizedPnl ?? 0)}</b></div>
-            <div><span>UNREALIZED</span><b className={(data?.unrealizedPnl ?? 0) >= 0 ? "up" : "down"}>{usd(data?.unrealizedPnl ?? 0)}</b></div>
-            <div><span>TOTAL PNL</span><b className={(data?.totalPnl ?? 0) >= 0 ? "up" : "down"}>{usd(data?.totalPnl ?? 0)}</b></div>
-            <div><span>EQUITY</span><b>{usd(data?.equity ?? 10_000)}</b></div>
-          </div>
-          <div className={`equity-meta ${pnlClass}`}>
-            {(data?.pnlPct ?? 0) >= 0 ? "+" : ""}
-            {(data?.pnlPct ?? 0).toFixed(1)}% depuis {usd(data?.startEquity ?? 10_000, 0)} · cash {usd(data?.cash ?? 0)} · exposition {usd(data?.openExposure ?? 0)} · {data?.tradeCount ?? 0} trades
-          </div>
-          <div className="actions">
-            <button className="ghost" onClick={() => setOpen(true)}>RÉGLAGES</button>
-            <button className="danger" onClick={() => void kill()}>ARRÊT D'URGENCE</button>
-          </div>
+        <div className="status-row">
+          <span className={`pill ${data?.killed ? "down" : "up"}`}>{data?.killed ? "HALT" : "LIVE"} · {data?.mode === "live" ? "RÉEL" : "PAPER"}</span>
+          <span className="pulse-dot" aria-hidden />
+          <span className="meta">next scan {countdown(nextMs)}</span>
+          <span className="meta">updated {updatedSec == null ? "—" : `${updatedSec}s ago`}</span>
+        </div>
+        <div className="actions">
+          <button className="ghost" onClick={() => setOpen(true)}>RÉGLAGES</button>
+          <button className="danger" onClick={() => void kill()}>ARRÊT</button>
         </div>
       </header>
 
-      {data?.killed && <div className="banner">Bot arrêté. Aucune position n'a été fermée. Réarmer dans les réglages.</div>}
+      {data?.killed && <div className="banner">Bot arrêté. Les positions ouvertes restent en place.</div>}
       {fault && <div className="banner">{fault}</div>}
       {data?.error && <div className="banner warn">{data.error}</div>}
-      {data?.mode === "live" && (!data.liveReady.wallet || !data.liveReady.rpc) && (
-        <div className="banner warn">Mode réel armé, mais un secret manque. Aucun ordre ne part.</div>
-      )}
 
-      <section className="stage">
-        <div className="hero">
-          <div className="stats">
-            <div className="stat cyan"><b>{data?.stats.scanned ?? 0}</b><span>PAIRES SCANNÉES</span></div>
-            <div className="stat"><b>{data?.stats.eligible ?? 0}</b><span>ÉLIGIBLES</span></div>
-            <div className="stat green"><b>{data?.stats.validated ?? 0}</b><span>VALIDÉES</span></div>
-            <div className="stat red"><b>{data?.stats.blocked ?? 0}</b><span>BLOQUÉES</span></div>
-            <div className="stat yellow"><b>{(data?.stats.sentiment ?? 0).toFixed(2)}</b><span>SENTIMENT</span></div>
+      <section className="hero">
+        <article className="hero-equity">
+          <span className="label">EQUITY</span>
+          <div className={`equity ${up ? "up" : "down"}`}>{usd(data?.equity ?? 0)}</div>
+          <div className="pnl-row">
+            <b className={up ? "up" : "down"}>{up ? "+" : ""}{usd(data?.totalPnl ?? 0)}</b>
+            <span className={`badge ${up ? "up" : "down"}`}>{up ? "+" : ""}{(data?.pnlPct ?? 0).toFixed(2)}%</span>
+            <span className="meta">vs {money(data?.startEquity ?? 10_000)}</span>
           </div>
-          <Wheel tokens={data?.wheel ?? []} fresh={data?.stats.fresh ?? 0} buys={data?.tradeCount ?? 0} sells={sells} />
-          <div className="side">
-            <article className="card">
-              <h2>PROCHAIN SIGNAL <i className="spin" /></h2>
-              <button className="buy" disabled={!data?.signal} title="Le pipeline achète seul un jeton validé. En réel, l'ordre attend une approbation.">{data?.signal ? "ACHETER" : "ATTENTE"}</button>
-              <div className="token">${data?.signal?.symbol ?? "—"}</div>
-              <div className="fine">
-                {data?.signal
-                  ? `${ago(data.signal.ageSec)} · ${data.signal.changeH1 >= 0 ? "+" : ""}${data.signal.changeH1.toFixed(1)}% (1 h)`
-                  : data?.scanning ? "scan en cours" : "aucun jeton validé"}
-              </div>
-              {data?.signal && <div className="fine">{data.signal.reason}</div>}
-            </article>
-            {(data?.pending ?? []).map((order) => (
-              <article className="card pending" key={order.id}>
-                <h2>ORDRE RÉEL {order.side === "BUY" ? "ACHAT" : "VENTE"}</h2>
-                <div className="token">${order.symbol}</div>
-                <div className="fine">{usd(order.size)} · {order.reason} · {ago(order.ageSec)}</div>
-                <div className="row-btns">
-                  <button className="ok" onClick={() => void decide(order.id, "approve")}>APPROUVER</button>
-                  <button className="no" onClick={() => void decide(order.id, "reject")}>REFUSER</button>
-                </div>
-              </article>
-            ))}
-            <article className="card">
-              <h2>POSITION <span>{focus ? (focus.mode === "live" ? "RÉEL" : "PAPIER") : ""}</span></h2>
-              <div className="token">${focus?.symbol ?? "—"}</div>
-              {focus ? (
-                <div className="pos-grid">
-                  <div><span>ENTRÉE</span><b>{focus.entry.toPrecision(4)}</b></div>
-                  <div><span>TAILLE</span><b>{usd(focus.size)}</b></div>
-                  <div><span>PNL</span><b className={focus.pnl >= 0 ? "up" : "down"}>{usd(focus.pnl)}</b></div>
-                  <div><span>TAUX DE GAIN</span><b>{Math.round((data?.winRate ?? 0) * 100)}%</b></div>
-                  <div><span>MEILLEUR TRADE</span><b className="up">{usd(data?.bestTrade ?? 0)}</b></div>
-                  <div><span>CROISSANCE</span><b className={pnlClass}>{(data?.pnlPct ?? 0).toFixed(1)}%</b></div>
-                  <div><span>FRAIS</span><b>{usd(focus.fees)}</b></div>
-                  <div><span>BREAKEVEN</span><b>{focus.breakeven.toPrecision(4)}</b></div>
-                </div>
-              ) : (
-                <div className="fine">aucune position ouverte</div>
-              )}
-              {data?.wallet.address && (
-                <div className="fine" style={{ marginTop: 8 }}>
-                  {data.wallet.address.slice(0, 4)}…{data.wallet.address.slice(-4)} · {data.wallet.sol?.toFixed(3) ?? "—"} SOL · {data.wallet.usdc?.toFixed(2) ?? "—"} USDC
-                </div>
-              )}
-            </article>
-          </div>
+          <Spark points={data?.equityCurve ?? []} />
+        </article>
+        <div className="kpi-grid">
+          <article className="kpi"><span>WIN RATE</span><b>{Math.round((data?.winRate ?? 0) * 100)}%</b></article>
+          <article className="kpi"><span>TRADES</span><b>{data?.tradeCount ?? 0}</b></article>
+          <article className="kpi"><span>OPEN</span><b>{data?.positions.length ?? 0}</b></article>
+          <article className="kpi"><span>BEST</span><b className="up">{money(data?.bestTrade ?? 0)}</b></article>
+          <article className="kpi"><span>AVG HOLD</span><b>{held(data?.avgHoldSec ?? null)}</b></article>
+          <article className="kpi"><span>UNREALIZED</span><b className={(data?.unrealizedPnl ?? 0) >= 0 ? "up" : "down"}>{money(data?.unrealizedPnl ?? 0)}</b></article>
         </div>
-        <section className="book">
-          <div className="chart-head"><b>OPEN POSITIONS</b><span>{data?.positions.length ?? 0} open · marks net of exit fees</span></div>
-          {(data?.positions.length ?? 0) === 0 ? (
-            <div className="fine">aucune position ouverte</div>
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Symbol</th><th>Entry</th><th>Mark</th><th>Size</th><th>Value</th><th>uPnL</th><th>%</th><th>Fees</th><th>Held</th><th>Price</th>
-                  </tr>
-                </thead>
-                <tbody>
+      </section>
+
+      <section className="desk-grid">
+        <div className="stack">
+          <section className="book">
+            <div className="section-head"><b>OPEN POSITIONS</b><span>{data?.positions.length ?? 0} · exposure {money(data?.openExposure ?? 0)}</span></div>
+            {(data?.positions.length ?? 0) === 0 ? <p className="empty">flat · waiting for a validated name</p> : (
+              <>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Token</th><th>Entry</th><th>Mark</th><th>Size</th><th>uPnL</th><th></th><th>Hold</th><th>Price</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data?.positions ?? []).map((row) => (
+                        <tr key={row.id} className={hotIds.includes(row.id) ? "hot" : undefined}>
+                          <td><Token symbol={row.symbol} mint={row.mint} /></td>
+                          <td className="num">{tiny(row.entry)}</td>
+                          <td className="num">{tiny(row.mark)}</td>
+                          <td className="num">{money(row.size)}</td>
+                          <td className={row.pnl >= 0 ? "up num" : "down num"}>{usd(row.pnl)}</td>
+                          <td><Bar pct={row.pnlPct} /></td>
+                          <td className="num">{held(row.heldSec)}</td>
+                          <td className={row.stale ? "stale" : "fine"}>{row.priceSource} {row.priceAgeSec == null ? "" : `${Math.round(row.priceAgeSec)}s`}{row.stale ? " STALE" : ""}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="pos-cards">
                   {(data?.positions ?? []).map((row) => (
-                    <tr key={row.id}>
-                      <td className="sym">${row.symbol}</td>
-                      <td>{row.entry.toPrecision(4)}</td>
-                      <td>{row.mark.toPrecision(4)}</td>
-                      <td>{usd(row.size)}</td>
-                      <td>{usd(row.value)}</td>
-                      <td className={row.pnl >= 0 ? "up" : "down"}>{usd(row.pnl)}</td>
-                      <td className={row.pnlPct >= 0 ? "up" : "down"}>{row.pnlPct >= 0 ? "+" : ""}{row.pnlPct.toFixed(1)}%</td>
-                      <td>{usd(row.fees)}</td>
-                      <td>{held(row.heldSec)}</td>
-                      <td className={row.stale ? "stale" : "fine"}>{row.priceSource} · {priceAge(row.priceAgeSec)}{row.stale ? " · STALE" : ""}</td>
-                    </tr>
+                    <article key={row.id} className={`pos-card ${hotIds.includes(row.id) ? "hot" : ""}`}>
+                      <Token symbol={row.symbol} mint={row.mint} />
+                      <b className={row.pnl >= 0 ? "up" : "down"}>{usd(row.pnl)}</b>
+                      <Bar pct={row.pnlPct} />
+                      <p className="fine">{money(row.size)} · {held(row.heldSec)} · {row.stale ? "STALE" : row.priceSource}</p>
+                    </article>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-        <div className="lower">
-          <section className="chart-card">
-            <div className="chart-head">
-              <b>${chartSymbol}/USD · 1m · SPOT</b>
-              <span>{focus ? `dernier ${focus.mark.toPrecision(4)}` : "prix live"}</span>
-            </div>
-            <CandleChart mint={chartMint} pair={chartPair} symbol={chartSymbol} />
+                </div>
+              </>
+            )}
           </section>
+
+          <section className="book">
+            <div className="section-head"><b>CLOSED</b><span>realized {money(data?.realizedPnl ?? 0)}</span></div>
+            {(data?.closed.length ?? 0) === 0 ? <p className="empty">no exits yet</p> : (
+              <ul className="chips">
+                {data?.closed.map((row, index) => (
+                  <li key={`${row.at}-${index}`} className={row.pnl >= 0 ? "trade-chip up" : "trade-chip down"}>
+                    <span className="sym">${row.symbol}</span>
+                    <b>{row.pnl >= 0 ? "+" : ""}{usd(row.pnl)}</b>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="chart-card">
+            <div className="section-head"><b>${focus?.symbol ?? data?.signal?.symbol ?? "—"}/USD</b><span>{focus ? tiny(focus.mark) : "spot"}</span></div>
+            <CandleChart mint={focus?.mint ?? data?.signal?.mint ?? null} pair={focus?.pair ?? null} symbol={focus?.symbol ?? data?.signal?.symbol ?? "—"} />
+          </section>
+        </div>
+
+        <aside className="rail">
           <section className="term">
-            <div className="term-head"><b>$ tail -f wheel.log</b><span>{data?.viewer ?? ""}</span></div>
+            <div className="section-head"><b>ACTIVITY</b><span>{data?.scanning ? "scanning" : "idle"}</span></div>
             <div className="log">
-              {(data?.logs ?? []).map((row, index) => (
-                <div className="log-row" key={`${row.at}-${index}`}>
-                  <span className="t">{clock(row.at)}</span>
-                  <span className={`tag-${row.action}`}>{row.action}</span>
-                  <span>{row.symbol ? `$${row.symbol}` : ""}</span>
-                  <span>{row.message}</span>
-                  <span className={row.pnl == null ? "" : row.pnl >= 0 ? "up" : "down"}>
-                    {row.pnl != null ? usd(row.pnl) : row.size != null ? usd(row.size) : ""}
-                  </span>
+              {(data?.feed ?? []).map((row, index) => (
+                <div className={`log-row act-${row.action}`} key={`${row.at}-${index}`}>
+                  <span className="act">{icon(row.action)}</span>
+                  <span className="msg">{row.symbol ? `$${row.symbol} ` : ""}{row.message}{row.count > 1 ? ` ×${row.count}` : ""}</span>
+                  <span className={row.pnl == null ? "num" : row.pnl >= 0 ? "up num" : "down num"}>{row.pnl == null ? "" : usd(row.pnl)}</span>
                 </div>
               ))}
             </div>
           </section>
-        </div>
+          {(data?.pending ?? []).map((order) => (
+            <article className="card pending" key={order.id}>
+              <h2>{order.side} ${order.symbol}</h2>
+              <p className="fine">{money(order.size)} · {order.reason}</p>
+              <div className="row-btns">
+                <button className="ok" onClick={() => void decide(order.id, "approve")}>APPROUVER</button>
+                <button className="no" onClick={() => void decide(order.id, "reject")}>REFUSER</button>
+              </div>
+            </article>
+          ))}
+          <article className="card">
+            <h2>SCAN</h2>
+            <p className="fine">{data?.stats.validated ?? 0} validées · {data?.stats.blocked ?? 0} bloquées · {data?.stats.eligible ?? 0} éligibles</p>
+            {data?.signal && <p className="fine">${data.signal.symbol} · {data.signal.reason}</p>}
+          </article>
+        </aside>
       </section>
+
       {open && data && (
-        <SettingsPanel
-          settings={data.settings}
-          killed={data.killed}
-          liveReady={data.liveReady}
-          onClose={() => setOpen(false)}
-          onSaved={() => void refresh()}
-        />
+        <SettingsPanel settings={data.settings} killed={data.killed} liveReady={data.liveReady} onClose={() => setOpen(false)} onSaved={() => void refresh()} />
       )}
     </main>
   );
+}
+
+function Token({ symbol, mint }: { symbol: string; mint: string }) {
+  return (
+    <span className="token-cell">
+      <i style={{ background: `hsl(${hue(symbol)} 70% 42%)` }}>{initials(symbol)}</i>
+      <span className="token-copy">
+        <b>${symbol}</b>
+        <small>{mint.slice(0, 4)}…{mint.slice(-4)}</small>
+      </span>
+    </span>
+  );
+}
+
+function Bar({ pct }: { pct: number }) {
+  const width = Math.max(8, Math.min(100, Math.abs(pct) * 4));
+  return (
+    <span className="bar" aria-hidden>
+      <i className={pct >= 0 ? "up" : "down"} style={{ width: `${width}%` }} />
+    </span>
+  );
+}
+
+function icon(action: string): string {
+  if (action === "BUY") return "BUY";
+  if (action === "SELL") return "EXIT";
+  if (action === "SCAN") return "SCAN";
+  return "SKIP";
 }

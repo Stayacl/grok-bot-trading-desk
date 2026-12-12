@@ -37,7 +37,8 @@ const SOURCES: Source[] = [
   { name: "boosts", url: `${DEX}/token-boosts/latest/v1`, kind: "mints" },
   { name: "boosts top", url: `${DEX}/token-boosts/top/v1`, kind: "mints" },
   { name: "recherche", url: `${DEX}/latest/dex/search?q=solana`, kind: "pairs" },
-  { name: "gecko", url: GECKO, kind: "gecko" },
+  { name: "gecko trending", url: GECKO, kind: "gecko" },
+  { name: "gecko new", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1&include=base_token", kind: "gecko" },
 ];
 
 let sourceCursor = 0;
@@ -400,6 +401,15 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
     }
   }
 
+  const rejected = new Map<string, number>();
+  for (const row of drafted) {
+    if (row.verdict !== "IGNORÉ") continue;
+    const key = row.reason.startsWith("liquidité") ? "liquidité" : row.reason.startsWith("âge") ? "âge" : row.reason.startsWith("prix") ? "prix" : "filtre";
+    rejected.set(key, (rejected.get(key) ?? 0) + 1);
+  }
+  if (rejected.size > 0) {
+    notes.push(`rejets: ${[...rejected.entries()].map(([key, count]) => `${key} ${count}`).join(", ")}`);
+  }
   const fresh = eligibleRows.filter((row) => row.ageHours > 0 && row.ageHours <= 24).length;
   const rank = { VALIDÉ: 0, BLOQUÉ: 1, PRUDENCE: 2, IGNORÉ: 3 };
   const rows = drafted

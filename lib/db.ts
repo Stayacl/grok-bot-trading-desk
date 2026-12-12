@@ -118,6 +118,14 @@ async function applyBankroll(db: Sql): Promise<void> {
   console.log(`[tick] bankroll reset to ${amount}`);
 }
 
+async function applyPace(db: Sql): Promise<void> {
+  const bumped = await db.query(
+    `UPDATE settings SET max_open_positions = 8, max_position_pct = 0.02, scan_interval_sec = 75, pace_version = 1 WHERE id = 1 AND pace_version < 1 RETURNING id`,
+  );
+  if ((bumped.rowCount ?? 0) === 0) return;
+  console.log("[tick] pace 8 positions · 2% size · scan 75s");
+}
+
 export async function ensureDb(): Promise<void> {
   if (!ready) {
     ready = (async () => {
@@ -130,6 +138,7 @@ export async function ensureDb(): Promise<void> {
         await db.exec(readFileSync(join(dir, name), "utf8"));
       }
       await applyBankroll(db);
+      await applyPace(db);
     })().catch((error) => {
       ready = null;
       throw error;

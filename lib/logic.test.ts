@@ -16,8 +16,12 @@ import {
 } from "./logic";
 
 test("la taille risque 2% et stop 8% sur 30$ vaut 7,50$", () => {
-  const size = positionSizeUsd(30, 30, DEFAULT_SETTINGS);
+  const size = positionSizeUsd(30, 30, { ...DEFAULT_SETTINGS, maxPositionPct: 0.25 });
   assert.equal(size, 7.5);
+});
+
+test("sur 10 000 $ la taille est plafonnée à 2% du capital", () => {
+  assert.equal(positionSizeUsd(10_000, 10_000, DEFAULT_SETTINGS), 200);
 });
 
 test("une taille de 2 500 $ sur un pool de 80 k$ est réduite pour rester sous le slippage", () => {

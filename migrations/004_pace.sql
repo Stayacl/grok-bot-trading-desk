@@ -1,0 +1,1 @@
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS pace_version integer NOT NULL DEFAULT 0;

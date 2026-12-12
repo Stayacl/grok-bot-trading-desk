@@ -84,7 +84,17 @@ export async function loadSettings(db: Db = { query }): Promise<Settings> {
   };
 }
 
+const recentSkips = new Map<string, number>();
+let entrySkips: string[] = [];
+
 async function log(db: Db, action: string, message: string, extra: { symbol?: string; size?: number; pnl?: number; level?: string } = {}) {
+  if (action === "SKIP") {
+    const key = `${extra.symbol ?? ""}|${message}`;
+    const seen = recentSkips.get(key) ?? 0;
+    if (Date.now() - seen < 45_000) return;
+    recentSkips.set(key, Date.now());
+  }
+  console.log(`[tick] ${action} ${extra.symbol ? "$" + extra.symbol + " " : ""}${message}`);
   await db.query(
     `INSERT INTO logs (level, action, symbol, message, size_usd, pnl_usd) VALUES ($1,$2,$3,$4,$5,$6)`,
     [extra.level ?? "info", action, extra.symbol ?? null, redact(message).slice(0, 280), extra.size ?? null, extra.pnl ?? null],
@@ -281,9 +291,8 @@ async function manageOpen(db: Db, settings: Settings, now: number) {
 }
 
 async function skip(db: Db, symbol: string, reason: string, size?: number) {
-  const message = `skip ${symbol}: ${reason}`;
-  console.log(`[tick] ${message}`);
-  await log(db, "SKIP", message, { symbol, size });
+  entrySkips.push(reason);
+  await log(db, "SKIP", `skip ${symbol}: ${reason}`, { symbol, size });
 }
 
 function skipReason(reason: string): string {
@@ -294,6 +303,7 @@ function skipReason(reason: string): string {
 }
 
 async function maybeEnter(db: Db, settings: Settings) {
+  entrySkips = [];
   const rows = await openPositions(db);
   const openCount = rows.length;
   const slots = settings.maxOpenPositions - openCount;
@@ -333,7 +343,7 @@ async function maybeEnter(db: Db, settings: Settings) {
       await skip(db, symbol, "cooldown");
       continue;
     }
-    if (!(n(pick.change_h1) > 0)) {
+    if (!(n(pick.change_h1) > -2) && !(n(pick.change_h24) > 0)) {
       await skip(db, symbol, "no momentum signal");
       continue;
     }
@@ -457,6 +467,11 @@ async function maybeEnter(db: Db, settings: Settings) {
     opened += 1;
     openMints.add(mint);
   }
+  if (entrySkips.length > 0) {
+    const tally = new Map<string, number>();
+    for (const reason of entrySkips) tally.set(reason, (tally.get(reason) ?? 0) + 1);
+    await log(db, "SCAN", `entrées: ${[...tally.entries()].map(([reason, count]) => `${reason} ${count}`).join(", ")}`);
+  }
 }
 
 export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ scanned: number; eligible: number; notes: string[] }> {
@@ -469,6 +484,7 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ s
   try {
     await manageOpen(db, settings, Date.now());
     if (opts.fullScan) {
+      await log(db, "SCAN", "scan start");
       const scan = await scanMarket(settings);
       scanned = scan.pairsSeen;
       eligible = scan.eligible;
@@ -729,6 +745,6 @@ export function ensureSchedulerLoop(): void {
     });
   };
   setTimeout(() => kick(true), 400);
-  const loop = setInterval(() => kick(false), 15_000);
+  const loop = setInterval(() => kick(false), 12_000);
   if (loop.unref) loop.unref();
 }
