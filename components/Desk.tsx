@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import CandleChart from "./CandleChart";
 import SettingsPanel from "./SettingsPanel";
+import Wheel, { type WheelExit } from "./Wheel";
 import type { ComponentProps } from "react";
 
 type Settings = ComponentProps<typeof SettingsPanel>["settings"];
@@ -61,6 +62,7 @@ type DeskData = {
   bestTrade: number;
   totalFees: number;
   stats: { scanned: number; eligible: number; validated: number; blocked: number; fresh: number };
+  wheel: { symbol: string; verdict: string; changeH1: number }[];
   signal: { symbol: string; mint: string; price: number; changeH1: number; reason: string; ageSec: number | null } | null;
   positions: OpenPosition[];
   position: OpenPosition | null;
@@ -155,7 +157,11 @@ export default function Desk() {
   const [now, setNow] = useState(() => Date.now());
   const [flash, setFlash] = useState<"up" | "down" | null>(null);
   const [hotIds, setHotIds] = useState<string[]>([]);
-  const prev = useRef<{ equity: number; ids: string } | null>(null);
+  const [arrivals, setArrivals] = useState<string[]>([]);
+  const [exits, setExits] = useState<WheelExit[]>([]);
+  const [stopFlash, setStopFlash] = useState(false);
+  const prev = useRef<{ equity: number; ids: string; names: Map<string, string> } | null>(null);
+  const seen = useRef<Set<string> | null>(null);
 
   const refresh = async () => {
     const res = await fetch("/api/desk", { cache: "no-store" });
@@ -195,17 +201,34 @@ export default function Desk() {
   useEffect(() => {
     if (!desk) return;
     const ids = desk.positions.map((row) => row.id).join(",");
+    const idSet = new Set(desk.positions.map((row) => row.id));
+    const names = new Map(desk.positions.map((row) => [row.id, row.symbol]));
     const previous = prev.current;
-    prev.current = { equity: desk.equity, ids };
-    if (!previous) return;
+    const known = seen.current;
+    prev.current = { equity: desk.equity, ids, names };
+    seen.current = idSet;
+    if (!previous || !known) return;
     if (previous.equity === desk.equity && previous.ids === ids) return;
+    const arrived = [...idSet].filter((id) => !known.has(id));
+    const gone = [...known].filter((id) => !idSet.has(id));
+    const top = desk.feed[0];
+    const stop = !!top && /stop/i.test(`${top.action} ${top.message}`);
+    const burst = gone.map((id) => {
+      const symbol = previous.names.get(id) ?? "EXIT";
+      const sell = desk.feed.find((item) => item.action === "SELL" && item.symbol === symbol && item.pnl != null);
+      return { id, symbol, pnl: sell?.pnl ?? 0 };
+    });
     setFlash(desk.equity >= previous.equity ? "up" : "down");
-    const prevSet = new Set(previous.ids.split(",").filter(Boolean));
-    const nextSet = new Set(ids.split(",").filter(Boolean));
-    setHotIds([...nextSet].filter((id) => !prevSet.has(id)).concat([...prevSet].filter((id) => !nextSet.has(id))));
+    setHotIds(arrived.concat(gone));
+    setArrivals(arrived);
+    setExits(burst);
+    setStopFlash(stop);
     const timer = setTimeout(() => {
       setFlash(null);
       setHotIds([]);
+      setArrivals([]);
+      setExits([]);
+      setStopFlash(false);
     }, 1400);
     return () => clearTimeout(timer);
   }, [desk]);
@@ -226,6 +249,7 @@ export default function Desk() {
   const lastScan = data?.lastScanAt ? new Date(data.lastScanAt).getTime() : 0;
   const nextMs = data ? Math.max(0, data.settings.scanIntervalSec * 1000 - (now - lastScan)) : 0;
   const focus = data?.position ?? null;
+  const stage = wheelStage(data?.scanning ?? false, data?.feed?.[0]);
 
   return (
     <main className={`terminal ${flash ? `flash-${flash}` : ""}`}>
@@ -268,6 +292,16 @@ export default function Desk() {
           </div>
           <Spark points={data?.equityCurve ?? []} />
         </article>
+        <Wheel
+          positions={data?.positions ?? []}
+          candidates={data?.wheel ?? []}
+          fresh={data?.stats.fresh ?? 0}
+          stage={stage}
+          scanning={!!data?.scanning || stage === "scanner"}
+          arrivals={arrivals}
+          exits={exits}
+          stopFlash={stopFlash}
+        />
         <div className="kpi-grid">
           <article className="kpi"><span>WIN RATE</span><b>{Math.round((data?.winRate ?? 0) * 100)}%</b></article>
           <article className="kpi"><span>TRADES</span><b>{data?.tradeCount ?? 0}</b></article>
@@ -398,6 +432,16 @@ function Bar({ pct }: { pct: number }) {
       <i className={pct >= 0 ? "up" : "down"} style={{ width: `${width}%` }} />
     </span>
   );
+}
+
+function wheelStage(scanning: boolean, top: FeedItem | undefined): "scanner" | "risk" | "exec" | "idle" {
+  if (!top && scanning) return "scanner";
+  if (!top) return "idle";
+  const text = `${top.action} ${top.message}`;
+  if (top.action === "BUY" || top.action === "SELL" || /ordre|exécut/i.test(text)) return "exec";
+  if (/bloqu|valid|rug|risque|garde|rejets/i.test(text)) return "risk";
+  if (scanning || top.action === "SCAN" || /scan/i.test(text)) return "scanner";
+  return "idle";
 }
 
 function icon(action: string): string {
