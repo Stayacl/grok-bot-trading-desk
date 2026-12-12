@@ -42,7 +42,12 @@ type DeskData = {
   equity: number;
   cash: number;
   startEquity: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  totalPnl: number;
+  openExposure: number;
   pnlPct: number;
+  equityCurve: { t: number; equity: number }[];
   tradeCount: number;
   wins: number;
   losses: number;
@@ -52,13 +57,37 @@ type DeskData = {
   stats: { scanned: number; eligible: number; validated: number; blocked: number; sentiment: number; fresh: number };
   wheel: { symbol: string; verdict: string; changeH1: number }[];
   signal: { symbol: string; mint: string; price: number; changeH1: number; reason: string; ageSec: number | null } | null;
-  position: { id: string; mode: string; symbol: string; mint: string; pair: string | null; entry: number; mark: number; size: number; pnl: number; pnlPct: number; fees: number; breakeven: number; fill: number } | null;
+  positions: OpenPosition[];
+  position: OpenPosition | null;
   logs: { at: string; action: string; symbol: string | null; message: string; size: number | null; pnl: number | null }[];
   pending: { id: string; side: string; symbol: string; size: number; price: number; reason: string; ageSec: number }[];
   settings: Settings;
   scanning: boolean;
   lastError: string | null;
   viewer?: string;
+};
+
+type OpenPosition = {
+  id: string;
+  mode: string;
+  symbol: string;
+  mint: string;
+  pair: string | null;
+  entry: number;
+  mark: number;
+  size: number;
+  value: number;
+  pnl: number;
+  pnlPct: number;
+  fees: number;
+  breakeven: number;
+  fill: number;
+  openedAt: string;
+  heldSec: number;
+  stop: number;
+  takeProfits: number[];
+  priceAgeSec: number | null;
+  priceSource: string;
 };
 
 function usd(value: number, digits = 2): string {
@@ -71,6 +100,42 @@ function ago(sec: number | null): string {
   if (sec < 60) return `il y a ${Math.round(sec)} s`;
   if (sec < 3600) return `il y a ${Math.round(sec / 60)} min`;
   return `il y a ${Math.round(sec / 3600)} h`;
+}
+
+function held(sec: number): string {
+  const m = Math.max(0, Math.round(sec / 60));
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+function priceAge(sec: number | null): string {
+  if (sec == null) return "—";
+  if (sec < 90) return `${Math.round(sec)}s`;
+  if (sec < 3600) return `${Math.round(sec / 60)}m`;
+  return `${Math.round(sec / 3600)}h`;
+}
+
+function Spark({ points }: { points: { t: number; equity: number }[] }) {
+  if (points.length < 2) return null;
+  const w = 220;
+  const h = 46;
+  const ys = points.map((point) => point.equity);
+  const min = Math.min(...ys);
+  const max = Math.max(...ys);
+  const span = max - min || 1;
+  const d = points
+    .map((point, index) => {
+      const x = (index / (points.length - 1)) * w;
+      const y = h - ((point.equity - min) / span) * (h - 4) - 2;
+      return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const up = ys[ys.length - 1] >= ys[0];
+  return (
+    <svg className="spark" viewBox={`0 0 ${w} ${h}`} aria-hidden>
+      <path d={d} fill="none" stroke={up ? "var(--green)" : "var(--red)"} strokeWidth="2" />
+    </svg>
+  );
 }
 
 function clock(iso: string): string {
@@ -107,7 +172,7 @@ export default function Desk() {
       }
     };
     void tick();
-    const id = setInterval(() => void tick(), 2500);
+    const id = setInterval(() => void tick(), 12_000);
     return () => { stop = true; clearInterval(id); };
   }, []);
 
@@ -144,10 +209,17 @@ export default function Desk() {
           </div>
         </div>
         <div className="equity-wrap">
-          <div className="equity">{usd(data?.equity ?? 30)}</div>
+          <div className="equity">{usd(data?.equity ?? 10_000)}</div>
+          <Spark points={data?.equityCurve ?? []} />
+          <div className="kpis">
+            <div><span>REALIZED</span><b className={(data?.realizedPnl ?? 0) >= 0 ? "up" : "down"}>{usd(data?.realizedPnl ?? 0)}</b></div>
+            <div><span>UNREALIZED</span><b className={(data?.unrealizedPnl ?? 0) >= 0 ? "up" : "down"}>{usd(data?.unrealizedPnl ?? 0)}</b></div>
+            <div><span>TOTAL PNL</span><b className={(data?.totalPnl ?? 0) >= 0 ? "up" : "down"}>{usd(data?.totalPnl ?? 0)}</b></div>
+            <div><span>EQUITY</span><b>{usd(data?.equity ?? 10_000)}</b></div>
+          </div>
           <div className={`equity-meta ${pnlClass}`}>
             {(data?.pnlPct ?? 0) >= 0 ? "+" : ""}
-            {(data?.pnlPct ?? 0).toFixed(1)}% depuis {usd(data?.startEquity ?? 30, 0)} · {data?.tradeCount ?? 0} trades · {data?.wins ?? 0}/{data?.losses ?? 0} · frais {usd(data?.totalFees ?? 0)}
+            {(data?.pnlPct ?? 0).toFixed(1)}% depuis {usd(data?.startEquity ?? 10_000, 0)} · cash {usd(data?.cash ?? 0)} · exposition {usd(data?.openExposure ?? 0)} · {data?.tradeCount ?? 0} trades
           </div>
           <div className="actions">
             <button className="ghost" onClick={() => setOpen(true)}>RÉGLAGES</button>
@@ -221,6 +293,38 @@ export default function Desk() {
             </article>
           </div>
         </div>
+        <section className="book">
+          <div className="chart-head"><b>OPEN POSITIONS</b><span>{data?.positions.length ?? 0} open · marks net of exit fees</span></div>
+          {(data?.positions.length ?? 0) === 0 ? (
+            <div className="fine">aucune position ouverte</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Symbol</th><th>Entry</th><th>Mark</th><th>Size</th><th>Value</th><th>uPnL</th><th>%</th><th>Fees</th><th>Held</th><th>Price</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data?.positions ?? []).map((row) => (
+                    <tr key={row.id}>
+                      <td className="sym">${row.symbol}</td>
+                      <td>{row.entry.toPrecision(4)}</td>
+                      <td>{row.mark.toPrecision(4)}</td>
+                      <td>{usd(row.size)}</td>
+                      <td>{usd(row.value)}</td>
+                      <td className={row.pnl >= 0 ? "up" : "down"}>{usd(row.pnl)}</td>
+                      <td className={row.pnlPct >= 0 ? "up" : "down"}>{row.pnlPct >= 0 ? "+" : ""}{row.pnlPct.toFixed(1)}%</td>
+                      <td>{usd(row.fees)}</td>
+                      <td>{held(row.heldSec)}</td>
+                      <td className="fine">{row.priceSource} · {priceAge(row.priceAgeSec)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
         <div className="lower">
           <section className="chart-card">
             <div className="chart-head">

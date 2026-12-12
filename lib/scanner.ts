@@ -42,6 +42,16 @@ const SOURCES: Source[] = [
 
 let sourceCursor = 0;
 let pairCache: { at: number; pairs: SlimPair[] } | null = null;
+const markCache = new Map<string, { price: number; pair: string; at: number }>();
+
+function rememberMark(mint: string, price: number, pair: string, at: number) {
+  if (!isPubkey(mint) || !(price > 0)) return;
+  markCache.set(mint, { price, pair, at });
+  if (markCache.size > 64) {
+    const oldest = [...markCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) markCache.delete(oldest[0]);
+  }
+}
 
 function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -304,7 +314,9 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
     for (const pair of pairCache.pairs) consider(best, pair, MAX_TRACKED);
     notes.push(`cache ${pairCache.pairs.length} paires`);
   } else if (best.size > 0) {
-    pairCache = { at: Date.now(), pairs: [...best.values()] };
+    const at = Date.now();
+    pairCache = { at, pairs: [...best.values()] };
+    for (const pair of pairCache.pairs) rememberMark(pair.mint, Number(pair.priceUsd), pair.pairAddress, at);
   }
   const pairsSeen = best.size;
   if (pairsSeen === 0) {
@@ -405,19 +417,76 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   };
 }
 
-export async function fetchPrices(mints: string[]): Promise<Map<string, { price: number; pair: string }>> {
-  const out = new Map<string, { price: number; pair: string }>();
-  const unique = [...new Set(mints.filter(isPubkey))].slice(0, 20);
-  for (let i = 0; i < unique.length; i += 10) {
-    const slice = unique.slice(i, i + 10);
-    const best = new Map<string, SlimPair>();
-    absorb(await getJson(`${DEX}/tokens/v1/solana/${slice.join(",")}`), best, true, slice.length);
-    for (const mint of slice) {
-      const pair = best.get(mint);
-      const price = Number(pair?.priceUsd);
-      if (pair && Number.isFinite(price) && price > 0) out.set(mint, { price, pair: pair.pairAddress });
+export type MarkQuote = { price: number; pair: string; at: number; source: "dex" | "cache" | "gecko" };
+
+const GECKO_PRICE = "https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price";
+
+function geckoPrices(payload: unknown): Record<string, string> {
+  if (typeof payload !== "object" || payload === null) return {};
+  const attrs = (payload as { data?: { attributes?: { token_prices?: Record<string, string> } } }).data?.attributes?.token_prices;
+  return attrs ?? {};
+}
+
+/** Latest mid for open positions. A DexScreener 429 falls back to the scan cache, then GeckoTerminal. */
+export async function quoteMints(mints: string[], maxAgeMs = 20_000): Promise<Map<string, MarkQuote>> {
+  const unique = [...new Set(mints.filter(isPubkey))].slice(0, 12);
+  const out = new Map<string, MarkQuote>();
+  const now = Date.now();
+  const stale = unique.filter((mint) => {
+    const cached = markCache.get(mint);
+    return !cached || now - cached.at > maxAgeMs;
+  });
+  if (stale.length > 0) {
+    try {
+      const best = new Map<string, SlimPair>();
+      absorb(await getJson(`${DEX}/tokens/v1/solana/${stale.join(",")}`), best, true, stale.length);
+      const at = Date.now();
+      for (const mint of stale) {
+        const pair = best.get(mint);
+        const price = Number(pair?.priceUsd);
+        if (!pair || !(price > 0)) continue;
+        rememberMark(mint, price, pair.pairAddress, at);
+        out.set(mint, { price, pair: pair.pairAddress, at, source: "dex" });
+      }
+    } catch {
+      /* shared Render IPs are often rate-limited; cache and Gecko cover the mark */
     }
   }
+  for (const mint of unique) {
+    if (out.has(mint)) continue;
+    const cached = markCache.get(mint);
+    if (cached) out.set(mint, { ...cached, source: "cache" });
+  }
+  if (pairCache) {
+    for (const pair of pairCache.pairs) {
+      if (!unique.includes(pair.mint) || out.has(pair.mint)) continue;
+      const price = Number(pair.priceUsd);
+      if (!(price > 0)) continue;
+      out.set(pair.mint, { price, pair: pair.pairAddress, at: pairCache.at, source: "cache" });
+    }
+  }
+  const missing = unique.filter((mint) => !out.has(mint));
+  if (missing.length > 0) {
+    try {
+      const prices = geckoPrices(await getJson(`${GECKO_PRICE}/${missing.join(",")}`));
+      const at = Date.now();
+      for (const mint of missing) {
+        const price = Number(prices[mint]);
+        if (!(price > 0)) continue;
+        rememberMark(mint, price, "", at);
+        out.set(mint, { price, pair: "", at, source: "gecko" });
+      }
+    } catch {
+      /* the stored mark remains the last print */
+    }
+  }
+  return out;
+}
+
+export async function fetchPrices(mints: string[]): Promise<Map<string, { price: number; pair: string }>> {
+  const quotes = await quoteMints(mints, 0);
+  const out = new Map<string, { price: number; pair: string }>();
+  for (const [mint, quote] of quotes) out.set(mint, { price: quote.price, pair: quote.pair });
   return out;
 }
 

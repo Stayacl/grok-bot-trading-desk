@@ -2,7 +2,31 @@ import { planExit, priceForNet } from "./costs";
 import { ensureDb, query } from "./db";
 import { DEFAULT_SETTINGS, type Settings } from "./logic";
 import { loadSettings } from "./engine";
+import { quoteMints, type MarkQuote } from "./scanner";
 import { secretFlags } from "./wallet";
+
+export type OpenPosition = {
+  id: string;
+  mode: string;
+  symbol: string;
+  mint: string;
+  pair: string | null;
+  entry: number;
+  mark: number;
+  size: number;
+  value: number;
+  pnl: number;
+  pnlPct: number;
+  fees: number;
+  breakeven: number;
+  fill: number;
+  openedAt: string;
+  heldSec: number;
+  stop: number;
+  takeProfits: number[];
+  priceAgeSec: number | null;
+  priceSource: "dex" | "cache" | "gecko" | "last";
+};
 
 export type DeskPayload = {
   ok: boolean;
@@ -14,7 +38,12 @@ export type DeskPayload = {
   equity: number;
   cash: number;
   startEquity: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  totalPnl: number;
+  openExposure: number;
   pnlPct: number;
+  equityCurve: { t: number; equity: number }[];
   tradeCount: number;
   wins: number;
   losses: number;
@@ -24,22 +53,8 @@ export type DeskPayload = {
   stats: { scanned: number; eligible: number; validated: number; blocked: number; sentiment: number; fresh: number };
   wheel: { symbol: string; verdict: string; changeH1: number }[];
   signal: { symbol: string; mint: string; price: number; changeH1: number; reason: string; ageSec: number | null } | null;
-  position: {
-    id: string;
-    mode: string;
-    symbol: string;
-    mint: string;
-    pair: string | null;
-    entry: number;
-    mark: number;
-    size: number;
-    pnl: number;
-    pnlPct: number;
-    fees: number;
-    breakeven: number;
-    fill: number;
-    openedAt: string;
-  } | null;
+  positions: OpenPosition[];
+  position: OpenPosition | null;
   logs: { at: string; action: string; symbol: string | null; message: string; size: number | null; pnl: number | null }[];
   pending: { id: string; side: string; symbol: string; size: number; price: number; reason: string; ageSec: number }[];
   settings: Settings;
@@ -69,7 +84,12 @@ export function emptyDesk(error: string): DeskPayload {
     equity: 10_000,
     cash: 10_000,
     startEquity: 10_000,
+    realizedPnl: 0,
+    unrealizedPnl: 0,
+    totalPnl: 0,
+    openExposure: 0,
     pnlPct: 0,
+    equityCurve: [],
     tradeCount: 0,
     wins: 0,
     losses: 0,
@@ -79,6 +99,7 @@ export function emptyDesk(error: string): DeskPayload {
     stats: { scanned: 0, eligible: 0, validated: 0, blocked: 0, sentiment: 0, fresh: 0 },
     wheel: [],
     signal: null,
+    positions: [],
     position: null,
     logs: [],
     pending: [],
@@ -86,6 +107,49 @@ export function emptyDesk(error: string): DeskPayload {
     scanning: false,
     lastScanAt: null,
     lastError: error,
+  };
+}
+
+function markPosition(item: Record<string, unknown>, settings: Settings, quote: MarkQuote | null, now: number): OpenPosition {
+  const stored = n(item.mark_price);
+  const mark = quote && quote.price > 0 ? quote.price : stored;
+  const tokens = n(item.token_amount);
+  const cost = n(item.cost_left);
+  const exitInput = {
+    tokens,
+    cost,
+    liquidityUsd: n(item.liquidity_usd),
+    swapFeePct: item.swap_fee_pct == null ? settings.defaultSwapFeePct : n(item.swap_fee_pct),
+    platformFeePct: n(item.platform_fee_pct),
+    networkFeeUsd: n(item.network_fee_usd),
+  };
+  const exit = mark > 0 && tokens > 0 ? planExit({ ...exitInput, mid: mark }) : null;
+  const pnl = exit ? exit.pnl : 0;
+  const openedMs = item.opened_at ? new Date(String(item.opened_at)).getTime() : now;
+  const done = n(item.tp_done);
+  const takeProfits = settings.takeProfitLadder.slice(done).map((rung) => priceForNet(exitInput, rung)).filter((price) => price > 0);
+  const ageSec = quote ? Math.max(0, (now - quote.at) / 1000) : item.opened_at ? Math.max(0, (now - openedMs) / 1000) : null;
+  return {
+    id: String(item.id),
+    mode: String(item.mode),
+    symbol: String(item.symbol),
+    mint: String(item.mint),
+    pair: item.pair_address ? String(item.pair_address) : null,
+    entry: n(item.entry_price),
+    mark,
+    size: cost,
+    value: exit ? Math.max(0, exit.proceeds) : 0,
+    pnl,
+    pnlPct: cost > 0 ? (pnl / cost) * 100 : 0,
+    fees: n(item.fees_usd),
+    breakeven: tokens > 0 ? priceForNet(exitInput, 0) : 0,
+    fill: n(item.entry_price),
+    openedAt: new Date(openedMs).toISOString(),
+    heldSec: Math.max(0, (now - openedMs) / 1000),
+    stop: n(item.stop_price),
+    takeProfits,
+    priceAgeSec: ageSec,
+    priceSource: quote?.source ?? "last",
   };
 }
 
@@ -99,23 +163,29 @@ export async function loadDesk(): Promise<DeskPayload> {
   const state = await query(`SELECT * FROM bot_state WHERE id = 1`);
   const row = state.rows[0] ?? {};
   const cash = n(row.cash_usd);
-  const openPaper = await query(`SELECT * FROM positions WHERE status = 'open' AND mode = 'paper'`);
-  let marked = 0;
-  for (const item of openPaper.rows) {
-    const exit = planExit({
-      mid: n(item.mark_price),
-      tokens: n(item.token_amount),
-      cost: n(item.cost_left),
-      liquidityUsd: n(item.liquidity_usd),
-      swapFeePct: item.swap_fee_pct == null ? settings.defaultSwapFeePct : n(item.swap_fee_pct),
-      platformFeePct: n(item.platform_fee_pct),
-      networkFeeUsd: n(item.network_fee_usd),
-    });
-    marked += Math.max(0, exit.proceeds);
+  const openRows = await query(
+    `SELECT id, mode, symbol, mint, pair_address, entry_price, entry_mid, mark_price, cost_left, token_amount, opened_at,
+            stop_price, tp_done, liquidity_usd, swap_fee_pct, platform_fee_pct, network_fee_usd, fees_usd
+     FROM positions WHERE status = 'open'
+     ORDER BY opened_at ASC`,
+  );
+  const quotes = await quoteMints(openRows.rows.map((item) => String(item.mint)), 12_000).catch(() => new Map<string, MarkQuote>());
+  const now = Date.now();
+  for (const item of openRows.rows) {
+    const quote = quotes.get(String(item.mint));
+    if (!quote) continue;
+    item.mark_price = quote.price;
+    if (quote.pair) item.pair_address = quote.pair;
+    await query(`UPDATE positions SET mark_price = $2 WHERE id = $1`, [item.id, quote.price]).catch(() => undefined);
   }
-  const equity = cash + marked;
+  const positions: OpenPosition[] = openRows.rows.map((item) => markPosition(item, settings, quotes.get(String(item.mint)) ?? null, now));
+  const unrealizedPnl = positions.reduce((sum, item) => sum + item.pnl, 0);
+  const markedValue = positions.reduce((sum, item) => sum + Math.max(0, item.value), 0);
+  const openExposure = positions.reduce((sum, item) => sum + item.size, 0);
+  const equity = cash + markedValue;
   const feeSum = await query(`SELECT COALESCE(SUM(fees_usd), 0) AS v FROM trades`);
-  const start = settings.startingEquityUsd || 10_000;
+  const realizedQ = await query(`SELECT COALESCE(SUM(pnl_usd), 0) AS v FROM trades WHERE side = 'SELL'`);
+  const realizedPnl = n(realizedQ.rows[0]?.v);
   const statsQ = await query(
     `SELECT
        COUNT(*) FILTER (WHERE side = 'BUY') AS buys,
@@ -137,12 +207,7 @@ export async function loadDesk(): Promise<DeskPayload> {
      WHERE verdict = 'VALIDÉ' AND updated_at > now() - interval '30 minutes'
      ORDER BY change_h1 DESC NULLS LAST LIMIT 1`,
   );
-  const posQ = await query(
-    `SELECT id, mode, symbol, mint, pair_address, entry_price, entry_mid, mark_price, cost_left, token_amount, opened_at,
-            liquidity_usd, swap_fee_pct, platform_fee_pct, network_fee_usd, fees_usd
-     FROM positions WHERE status = 'open'
-     ORDER BY CASE WHEN mode = 'live' THEN 0 ELSE 1 END, opened_at DESC LIMIT 1`,
-  );
+  const curveQ = await query(`SELECT at, equity_usd FROM equity_points ORDER BY id ASC LIMIT 160`);
   const logsQ = await query(
     `SELECT at, action, symbol, message, size_usd, pnl_usd FROM logs ORDER BY id DESC LIMIT 18`,
   );
@@ -150,24 +215,19 @@ export async function loadDesk(): Promise<DeskPayload> {
     `SELECT id, side, symbol, size_usd, price_usd, reason, created_at FROM pending_orders WHERE status = 'pending' ORDER BY id ASC`,
   );
   const sig = signalQ.rows[0];
-  const pos = posQ.rows[0];
-  const entry = pos ? n(pos.entry_price) : 0;
-  const mark = pos ? n(pos.mark_price) : 0;
-  const cost = pos ? n(pos.cost_left) : 0;
-  const tokens = pos ? n(pos.token_amount) : 0;
-  const exitInput = pos
-    ? {
-        tokens,
-        cost,
-        liquidityUsd: n(pos.liquidity_usd),
-        swapFeePct: pos.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pos.swap_fee_pct),
-        platformFeePct: n(pos.platform_fee_pct),
-        networkFeeUsd: n(pos.network_fee_usd),
-      }
-    : null;
-  const markedExit = exitInput && mark > 0 ? planExit({ ...exitInput, mid: mark }) : null;
-  const pnl = markedExit ? markedExit.pnl : 0;
-  const breakeven = exitInput && tokens > 0 ? priceForNet(exitInput, 0) : 0;
+  const start = settings.startingEquityUsd || 10_000;
+  const totalPnl = equity - start;
+  const equityCurve = curveQ.rows.map((item) => ({
+    t: new Date(String(item.at)).getTime(),
+    equity: n(item.equity_usd),
+  }));
+  equityCurve.push({ t: now, equity });
+  const lastCurve = curveQ.rows.at(-1);
+  const lastCurveAt = lastCurve ? new Date(String(lastCurve.at)).getTime() : 0;
+  if (now - lastCurveAt > 15_000) {
+    await query(`INSERT INTO equity_points (equity_usd, cash_usd) VALUES ($1, $2)`, [equity, cash]).catch(() => undefined);
+  }
+  const position = positions[0] ?? null;
   return {
     ok: true,
     error: null,
@@ -182,7 +242,12 @@ export async function loadDesk(): Promise<DeskPayload> {
     equity,
     cash,
     startEquity: start,
+    realizedPnl,
+    unrealizedPnl,
+    totalPnl,
+    openExposure,
     pnlPct: start > 0 ? (equity / start - 1) * 100 : 0,
+    equityCurve,
     tradeCount: buys,
     wins,
     losses,
@@ -212,24 +277,8 @@ export async function loadDesk(): Promise<DeskPayload> {
           ageSec: sig.updated_at ? (Date.now() - new Date(String(sig.updated_at)).getTime()) / 1000 : null,
         }
       : null,
-    position: pos
-      ? {
-          id: String(pos.id),
-          mode: String(pos.mode),
-          symbol: String(pos.symbol),
-          mint: String(pos.mint),
-          pair: pos.pair_address ? String(pos.pair_address) : null,
-          entry,
-          mark,
-          size: cost,
-          pnl,
-          pnlPct: cost > 0 ? (pnl / cost) * 100 : 0,
-          fees: n(pos.fees_usd),
-          breakeven,
-          fill: entry,
-          openedAt: String(pos.opened_at),
-        }
-      : null,
+    positions,
+    position,
     logs: logsQ.rows.reverse().map((item) => ({
       at: new Date(String(item.at)).toISOString(),
       action: String(item.action),

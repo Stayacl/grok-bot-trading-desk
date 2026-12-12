@@ -227,11 +227,9 @@ async function createPending(db: Db, input: {
 async function manageOpen(db: Db, settings: Settings, now: number) {
   const rows = await openPositions(db);
   if (rows.length === 0) return;
-  let prices = new Map<string, { price: number; pair: string }>();
-  try {
-    prices = await fetchPrices(rows.map((row) => row.mint));
-  } catch (error) {
-    await log(db, "SKIP", `prix indisponibles (${error instanceof Error ? error.message : "erreur"})`);
+  const prices = await fetchPrices(rows.map((row) => row.mint));
+  if (prices.size === 0) {
+    await log(db, "SKIP", "prix indisponibles (cache vide)");
     return;
   }
   for (const row of rows) {

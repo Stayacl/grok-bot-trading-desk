@@ -53,6 +53,10 @@ button { cursor: pointer; }
 .equity-wrap { text-align: right; }
 .equity { font-size: 40px; line-height: 1; color: var(--green); font-weight: 700; text-shadow: 0 0 18px rgba(61, 255, 154, 0.35); }
 .equity-meta { margin-top: 6px; color: var(--green); font-size: 12px; opacity: 0.9; }
+.kpis { display: flex; gap: 14px; justify-content: flex-end; margin-top: 8px; }
+.kpis span { display: block; color: var(--muted); font-size: 9px; letter-spacing: 0.12em; }
+.kpis b { font-size: 14px; }
+.spark { width: 220px; height: 46px; margin-left: auto; display: block; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 .ghost, .danger, .buy, .ok, .no {
   border: 1px solid var(--line);
@@ -156,6 +160,12 @@ button { cursor: pointer; }
 .ok { background: #12361f; color: var(--green); border-color: rgba(61, 255, 154, 0.4); }
 .no { background: #2a1218; color: #ffb4c0; }
 
+.book { background: rgba(7, 12, 24, 0.72); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+.table-wrap { overflow-x: auto; }
+.book table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.book th { text-align: left; color: var(--muted); font-weight: 400; font-size: 10px; letter-spacing: 0.08em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.book td { padding: 8px; border-bottom: 1px solid rgba(120, 160, 220, 0.08); white-space: nowrap; }
+.book .sym { color: var(--cyan); }
 .lower { display: grid; grid-template-columns: 1.45fr 0.9fr; gap: 12px; min-height: 300px; }
 .chart-card, .term { padding: 12px 12px 8px; display: flex; flex-direction: column; min-height: 300px; }
 .chart-head, .term-head { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; }
@@ -186,6 +196,7 @@ canvas { width: 100%; height: 250px; display: block; }
   .equity { font-size: 32px; }
   .topbar { flex-direction: column; }
   .equity-wrap { text-align: left; }
+  .kpis, .spark { justify-content: flex-start; margin-left: 0; }
   .actions { justify-content: flex-start; }
   .wheel-wrap { min-height: 420px; }
 }
