@@ -21,8 +21,8 @@ export async function POST(request: Request): Promise<Response> {
       take_profit_fractions = $9::jsonb, trailing_activate_pct = $10, trailing_distance_pct = $11,
       time_stop_sec = $12, slippage_bps = $13, live_enabled = $14, auto_approve = $15,
       capital_cap_usd = $16, max_open_positions = $17, default_swap_fee_pct = $18,
-      base_fee_lamports = $19, priority_fee_lamports = $20, platform_fee_pct = $21,
-      max_round_trip_pct = $22, updated_at = now()
+      base_fee_lamports = $19, priority_fee_lamports = $20,       platform_fee_pct = $21,
+      max_round_trip_pct = $22, buy_score_min = $23, updated_at = now()
      WHERE id = 1`,
     [
       next.scanIntervalSec,
@@ -47,6 +47,7 @@ export async function POST(request: Request): Promise<Response> {
       next.priorityFeeLamports,
       next.platformFeePct,
       next.maxRoundTripPct,
+      next.buyScoreMin,
     ],
   );
   return Response.json({ ok: true, settings: next });

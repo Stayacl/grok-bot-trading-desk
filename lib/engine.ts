@@ -10,6 +10,7 @@ import {
   type Settings,
 } from "./logic";
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
+import { scoreCandidate } from "./score";
 import { fetchSolPrice, quoteHeld, scanMarket } from "./scanner";
 import { readWalletView, secretFlags } from "./wallet";
 
@@ -81,6 +82,7 @@ export async function loadSettings(db: Db = { query }): Promise<Settings> {
     priorityFeeLamports: row.priority_fee_lamports == null ? 50_000 : n(row.priority_fee_lamports),
     platformFeePct: row.platform_fee_pct == null ? 0 : n(row.platform_fee_pct),
     maxRoundTripPct: row.max_round_trip_pct == null ? 0.03 : n(row.max_round_trip_pct),
+    buyScoreMin: row.buy_score_min == null ? 70 : n(row.buy_score_min),
   };
 }
 
@@ -88,10 +90,10 @@ const recentSkips = new Map<string, number>();
 let entrySkips: string[] = [];
 
 async function log(db: Db, action: string, message: string, extra: { symbol?: string; size?: number; pnl?: number; level?: string } = {}) {
-  if (action === "SKIP") {
-    const key = `${extra.symbol ?? ""}|${message}`;
+  if (action === "SKIP" || action === "SCORE") {
+    const key = `${action}|${extra.symbol ?? ""}|${message}`;
     const seen = recentSkips.get(key) ?? 0;
-    if (Date.now() - seen < 45_000) return;
+    if (Date.now() - seen < (action === "SCORE" ? 50_000 : 45_000)) return;
     recentSkips.set(key, Date.now());
   }
   console.log(`[tick] ${action} ${extra.symbol ? "$" + extra.symbol + " " : ""}${message}`);
@@ -313,14 +315,16 @@ async function maybeEnter(db: Db, settings: Settings) {
   }
   const candidate = await db.query(
     `SELECT * FROM candidates
-     WHERE verdict = 'VALIDÉ' AND price_usd > 0
+     WHERE (verdict = 'VALIDÉ' OR verdict = 'PRUDENCE') AND price_usd > 0
        AND updated_at > now() - interval '20 minutes'
      ORDER BY change_h1 DESC NULLS LAST, liquidity_usd DESC NULLS LAST
      LIMIT 12`,
   );
-  const picks = candidate.rows as QueryResultRow[];
+  const picks = (candidate.rows as QueryResultRow[])
+    .map((pick) => ({ pick, scored: scoreCandidate(pick, settings.maxAgeDays, settings.buyScoreMin) }))
+    .sort((a, b) => b.scored.score - a.scored.score);
   if (picks.length === 0) {
-    await log(db, "SKIP", "aucun jeton VALIDÉ à prendre");
+    await log(db, "SKIP", `aucun jeton au score ${settings.buyScoreMin}+`);
     return;
   }
   const openMints = new Set(rows.map((row) => row.mint.trim()));
@@ -331,7 +335,7 @@ async function maybeEnter(db: Db, settings: Settings) {
   const pending = await db.query(`SELECT mint FROM pending_orders WHERE status = 'pending'`);
   const waiting = new Set(pending.rows.map((row) => String(row.mint)));
   let opened = 0;
-  for (const pick of picks) {
+  for (const { pick, scored } of picks) {
     const symbol = String(pick.symbol);
     const mint = String(pick.mint).trim();
     if (openMints.has(mint)) {
@@ -341,6 +345,11 @@ async function maybeEnter(db: Db, settings: Settings) {
     openMints.add(mint);
     if (cooldown.has(mint) || waiting.has(mint)) {
       await skip(db, symbol, "cooldown");
+      continue;
+    }
+    if (!scored.buy) {
+      openMints.delete(mint);
+      await skip(db, symbol, `score ${scored.score} · under ${settings.buyScoreMin}`);
       continue;
     }
     if (!(n(pick.change_h1) > -2) && !(n(pick.change_h24) > 0)) {
@@ -527,6 +536,10 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ s
           `UPDATE bot_state SET wallet_address = $1, sol_balance = $2, usdc_balance = $3, wallet_checked_at = now() WHERE id = 1`,
           [view.address, view.sol, view.usdc],
         );
+      }
+      for (const row of scan.rows.slice(0, 8)) {
+        const scored = scoreCandidate(row, settings.maxAgeDays, settings.buyScoreMin);
+        await log(db, "SCORE", `score ${scored.score} · ${scored.reason}`, { symbol: row.symbol, size: scored.score });
       }
       await maybeEnter(db, settings);
       await snapshot(db);

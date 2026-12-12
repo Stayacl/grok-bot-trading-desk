@@ -10,6 +10,7 @@ type Settings = {
   riskPct: number;
   maxPositionPct: number;
   stopLossPct: number;
+  buyScoreMin: number;
   takeProfitLadder: number[];
   takeProfitFractions: number[];
   trailingActivatePct: number;
@@ -48,6 +49,7 @@ export default function SettingsPanel({
     riskPct: String(Math.round(settings.riskPct * 1000) / 10),
     maxPositionPct: String(Math.round(settings.maxPositionPct * 1000) / 10),
     stopLossPct: String(Math.round(settings.stopLossPct * 1000) / 10),
+    buyScoreMin: String(settings.buyScoreMin ?? 70),
     takeProfitLadder: settings.takeProfitLadder.map((n) => Math.round(n * 100)).join(", "),
     trailingActivatePct: String(Math.round(settings.trailingActivatePct * 1000) / 10),
     trailingDistancePct: String(Math.round(settings.trailingDistancePct * 1000) / 10),
@@ -80,6 +82,7 @@ export default function SettingsPanel({
       riskPct: Number(form.riskPct) / 100,
       maxPositionPct: Number(form.maxPositionPct) / 100,
       stopLossPct: Number(form.stopLossPct) / 100,
+      buyScoreMin: Number(form.buyScoreMin),
       takeProfitLadder: ladder,
       trailingActivatePct: Number(form.trailingActivatePct) / 100,
       trailingDistancePct: Number(form.trailingDistancePct) / 100,
@@ -123,6 +126,7 @@ export default function SettingsPanel({
         <label className="field">Risque max par trade (%)<input value={form.riskPct} onChange={(e) => set("riskPct", e.target.value)} /></label>
         <label className="field">Taille max de position (%)<input value={form.maxPositionPct} onChange={(e) => set("maxPositionPct", e.target.value)} /></label>
         <label className="field">Stop-loss (%)<input value={form.stopLossPct} onChange={(e) => set("stopLossPct", e.target.value)} /></label>
+        <label className="field">Score minimum pour acheter<input value={form.buyScoreMin} onChange={(e) => set("buyScoreMin", e.target.value)} /></label>
         <label className="field">Paliers de take-profit (%)<input value={form.takeProfitLadder} onChange={(e) => set("takeProfitLadder", e.target.value)} /></label>
         <label className="field">Trailing : activation (%)<input value={form.trailingActivatePct} onChange={(e) => set("trailingActivatePct", e.target.value)} /></label>
         <label className="field">Trailing : distance (%)<input value={form.trailingDistancePct} onChange={(e) => set("trailingDistancePct", e.target.value)} /></label>

@@ -3,6 +3,7 @@ import { ensureDb, query } from "./db";
 import { DEFAULT_SETTINGS, type Settings } from "./logic";
 import { loadSettings } from "./engine";
 import { reconcilePnl } from "./pnl";
+import { coinNumber, scoreCandidate, type ScoreCheck } from "./score";
 import { quoteHeld, type MarkQuote } from "./scanner";
 import { secretFlags } from "./wallet";
 
@@ -53,7 +54,17 @@ export type DeskPayload = {
   bestTrade: number;
   totalFees: number;
   stats: { scanned: number; eligible: number; validated: number; blocked: number; sentiment: number; fresh: number };
-  wheel: { symbol: string; verdict: string; changeH1: number }[];
+  board: {
+    symbol: string;
+    mint: string;
+    pair: string | null;
+    price: number;
+    number: string;
+    score: number;
+    buy: boolean;
+    reason: string;
+    checks: ScoreCheck[];
+  }[];
   signal: { symbol: string; mint: string; price: number; changeH1: number; reason: string; ageSec: number | null } | null;
   positions: OpenPosition[];
   position: OpenPosition | null;
@@ -102,7 +113,7 @@ export function emptyDesk(error: string): DeskPayload {
     bestTrade: 0,
     totalFees: 0,
     stats: { scanned: 0, eligible: 0, validated: 0, blocked: 0, sentiment: 0, fresh: 0 },
-    wheel: [],
+    board: [],
     signal: null,
     positions: [],
     position: null,
@@ -209,10 +220,11 @@ export async function loadDesk(): Promise<DeskPayload> {
   const buys = n(statsQ.rows[0]?.buys);
   const wins = n(statsQ.rows[0]?.wins);
   const losses = n(statsQ.rows[0]?.losses);
-  const wheelQ = await query(
-    `SELECT symbol, verdict, change_h1 FROM candidates
+  const boardQ = await query(
+    `SELECT symbol, mint, pair_address, price_usd, liquidity_usd, age_hours, change_h1, change_h24, volume_h24, verdict, verdict_reason, rug_score, lp_locked_pct, top_holder_pct
+     FROM candidates
      WHERE updated_at > now() - interval '30 minutes' AND verdict <> 'IGNORÉ'
-     ORDER BY liquidity_usd DESC NULLS LAST LIMIT 12`,
+     ORDER BY updated_at DESC LIMIT 8`,
   );
   const signalQ = await query(
     `SELECT symbol, mint, price_usd, change_h1, verdict_reason, updated_at FROM candidates
@@ -302,11 +314,23 @@ export async function loadDesk(): Promise<DeskPayload> {
       sentiment: n(row.sentiment),
       fresh: n(row.fresh_memes),
     },
-    wheel: wheelQ.rows.map((item) => ({
-      symbol: String(item.symbol),
-      verdict: String(item.verdict),
-      changeH1: n(item.change_h1),
-    })),
+    board: boardQ.rows
+      .map((item) => {
+        const scored = scoreCandidate(item, settings.maxAgeDays, settings.buyScoreMin);
+        const mint = String(item.mint ?? "");
+        return {
+          symbol: String(item.symbol),
+          mint,
+          pair: item.pair_address ? String(item.pair_address) : null,
+          price: n(item.price_usd),
+          number: coinNumber(mint || String(item.symbol)),
+          score: scored.score,
+          buy: scored.buy,
+          reason: scored.reason,
+          checks: scored.checks,
+        };
+      })
+      .sort((a, b) => b.score - a.score),
     signal: sig
       ? {
           symbol: String(sig.symbol),

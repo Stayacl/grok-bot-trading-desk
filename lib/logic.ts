@@ -27,6 +27,7 @@ export type Settings = {
   riskPct: number;
   maxPositionPct: number;
   stopLossPct: number;
+  buyScoreMin: number;
   takeProfitLadder: number[];
   takeProfitFractions: number[];
   trailingActivatePct: number;
@@ -54,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = {
   riskPct: 0.02,
   maxPositionPct: 0.02,
   stopLossPct: 0.08,
+  buyScoreMin: 70,
   takeProfitLadder: [0.12, 0.25, 0.45],
   takeProfitFractions: [0.34, 0.33, 0.33],
   trailingActivatePct: 0.08,
@@ -113,6 +115,7 @@ export function sanitizeSettings(input: unknown, base: Settings = DEFAULT_SETTIN
     riskPct: clamp(num(src.riskPct, base.riskPct), 0.005, 0.02),
     maxPositionPct: clamp(num(src.maxPositionPct, base.maxPositionPct), 0.01, 0.25),
     stopLossPct: clamp(num(src.stopLossPct, base.stopLossPct), 0.03, 0.25),
+    buyScoreMin: Math.round(clamp(num(src.buyScoreMin, base.buyScoreMin), 50, 90)),
     takeProfitLadder: ladder(src.takeProfitLadder, base.takeProfitLadder, 0.04, 3),
     takeProfitFractions: fractionSum > 0.99 ? fractions.map((f) => f / fractionSum) : base.takeProfitFractions,
     trailingActivatePct: clamp(num(src.trailingActivatePct, base.trailingActivatePct), 0.03, 0.8),

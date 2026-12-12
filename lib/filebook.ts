@@ -63,6 +63,7 @@ function freshBook(): Book {
       priority_fee_lamports: 50000,
       platform_fee_pct: 0,
       max_round_trip_pct: 0.03,
+      buy_score_min: 70,
       pace_version: 0,
     },
     bot_state: {

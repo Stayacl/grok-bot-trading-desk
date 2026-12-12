@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 
 type Candle = { t: number; o: number; h: number; l: number; c: number; v: number };
-type Marker = { t: number; side: "BUY" | "SELL"; price: number };
+type Marker = { t: number; side: "BUY" | "SELL"; price: number; pnl?: number | null };
 
 export default function CandleChart({ mint, pair, symbol }: { mint: string | null; pair: string | null; symbol: string }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -22,7 +22,7 @@ export default function CandleChart({ mint, pair, symbol }: { mint: string | nul
       canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      ctx.fillStyle = "#070b14";
+      ctx.fillStyle = "#0c1016";
       ctx.fillRect(0, 0, width, height);
       if (!mint) {
         ctx.fillStyle = "#8b9bb8";
@@ -61,8 +61,8 @@ export default function CandleChart({ mint, pair, symbol }: { mint: string | nul
       const maxVol = Math.max(...candles.map((c) => c.v), 1);
       candles.forEach((candle, i) => {
         const up = candle.c >= candle.o;
-        ctx.strokeStyle = up ? "#3dff9a" : "#ff4d6a";
-        ctx.fillStyle = up ? "#3dff9a" : "#ff4d6a";
+        ctx.strokeStyle = up ? "#2bff88" : "#ff3d6e";
+        ctx.fillStyle = up ? "#2bff88" : "#ff3d6e";
         ctx.beginPath();
         ctx.moveTo(x(i), y(candle.h));
         ctx.lineTo(x(i), y(candle.l));
@@ -88,8 +88,8 @@ export default function CandleChart({ mint, pair, symbol }: { mint: string | nul
         });
         ctx.stroke();
       };
-      strokeMa(ma(7), "#ffe14d");
-      strokeMa(ma(20), "#b388ff");
+      strokeMa(ma(7), "#facc15");
+      strokeMa(ma(20), "#8b5cf6");
       for (const marker of body.markers ?? []) {
         let nearest = 0;
         let best = Infinity;
@@ -99,7 +99,8 @@ export default function CandleChart({ mint, pair, symbol }: { mint: string | nul
         });
         const px = x(nearest);
         const py = y(marker.price);
-        ctx.fillStyle = marker.side === "BUY" ? "#3ce7ff" : "#ff4d6a";
+        const sellUp = marker.side === "SELL" && (marker.pnl ?? 0) >= 0;
+        ctx.fillStyle = marker.side === "BUY" ? "#2bff88" : sellUp ? "#2bff88" : "#ff3d6e";
         ctx.beginPath();
         if (marker.side === "BUY") {
           ctx.moveTo(px, py + 10);
@@ -111,14 +112,38 @@ export default function CandleChart({ mint, pair, symbol }: { mint: string | nul
           ctx.lineTo(px + 5, py - 18);
         }
         ctx.fill();
+        ctx.font = "10px JetBrains Mono, monospace";
+        ctx.textAlign = "center";
+        const label = marker.side === "BUY" ? "Buy" : "Sell";
+        ctx.fillText(label, px, marker.side === "BUY" ? py + 30 : py - 22);
+        if (marker.side === "SELL" && marker.pnl != null && Number.isFinite(marker.pnl)) {
+          const text = `${marker.pnl >= 0 ? "+" : "-"}$${Math.abs(marker.pnl).toFixed(2)}`;
+          const w = ctx.measureText(text).width + 10;
+          const bx = px - w / 2;
+          const by = py - 40;
+          ctx.fillStyle = marker.pnl >= 0 ? "rgba(43, 255, 136, 0.16)" : "rgba(255, 61, 110, 0.16)";
+          ctx.strokeStyle = marker.pnl >= 0 ? "#2bff88" : "#ff3d6e";
+          ctx.beginPath();
+          ctx.roundRect(bx, by, w, 16, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = marker.pnl >= 0 ? "#2bff88" : "#ff3d6e";
+          ctx.fillText(text, px, by + 12);
+        }
       }
       ctx.fillStyle = "#9fb0c8";
       ctx.font = "11px JetBrains Mono, monospace";
       ctx.textAlign = "left";
       ctx.fillText(max.toPrecision(4), width - pad.r + 6, pad.t + 8);
       ctx.fillText(min.toPrecision(4), width - pad.r + 6, pad.t + plotH);
-      ctx.fillStyle = "#3dff9a";
-      ctx.fillText(candles[candles.length - 1].c.toPrecision(4), width - pad.r + 6, y(candles[candles.length - 1].c));
+      const last = candles[candles.length - 1].c;
+      const tag = last.toPrecision(4);
+      const tw = ctx.measureText(tag).width + 8;
+      const ty = y(last);
+      ctx.fillStyle = "#2bff88";
+      ctx.fillRect(width - pad.r + 4, ty - 9, tw, 14);
+      ctx.fillStyle = "#06210f";
+      ctx.fillText(tag, width - pad.r + 8, ty + 2);
     };
     void draw();
     const id = setInterval(() => void draw(), 20_000);

@@ -2,7 +2,7 @@ import { isPubkey } from "./logic";
 import { query } from "./db";
 
 export type Candle = { t: number; o: number; h: number; l: number; c: number; v: number };
-export type Marker = { t: number; side: "BUY" | "SELL"; price: number };
+export type Marker = { t: number; side: "BUY" | "SELL"; price: number; pnl: number | null };
 
 async function gecko(pair: string): Promise<Candle[]> {
   const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pair}/ohlcv/minute?aggregate=1&limit=80&currency=usd`;
@@ -47,13 +47,14 @@ export async function loadChart(mint: string, pair: string | null): Promise<{ ca
   if (pair && isPubkey(pair)) candles = await gecko(pair);
   if (candles.length < 2) candles = await fromTicks(mint);
   const trades = await query(
-    `SELECT side, price, at FROM trades WHERE mint = $1 ORDER BY at DESC LIMIT 30`,
+    `SELECT side, price, pnl_usd, at FROM trades WHERE mint = $1 ORDER BY at DESC LIMIT 30`,
     [mint],
   );
   const markers: Marker[] = trades.rows.map((row) => ({
     t: new Date(String(row.at)).getTime(),
     side: row.side === "SELL" ? "SELL" : "BUY",
     price: Number(row.price),
+    pnl: row.pnl_usd == null ? null : Number(row.pnl_usd),
   }));
   return { candles, markers };
 }

@@ -1,0 +1,1 @@
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS buy_score_min integer NOT NULL DEFAULT 70;
