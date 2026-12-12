@@ -80,7 +80,15 @@ button { cursor: pointer; }
 .score-head, .card-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-width: 0; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; }
 .score-head span:first-child, .card-head strong, .card-head p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .scoring-flag { color: var(--green); letter-spacing: 0.12em; flex: none; }
-.score-body { display: grid; grid-template-columns: minmax(108px, 180px) minmax(0, 1fr) minmax(132px, 230px); gap: 12px; margin-top: 12px; align-items: start; }
+.score-body {
+  display: grid;
+  grid-template-columns: minmax(108px, 180px) minmax(0, 1fr) minmax(132px, 230px);
+  grid-template-areas: "side gauge verdict";
+  gap: 12px; margin-top: 12px; align-items: start;
+}
+.side-col { grid-area: side; }
+.gauge-grid { grid-area: gauge; }
+.verdict-col { grid-area: verdict; }
 .side-col, .verdict-col, .gauge-grid { min-width: 0; }
 .counters { margin: 0; display: flex; flex-direction: column; gap: 10px; }
 .counters div { min-width: 0; }
@@ -111,11 +119,10 @@ button { cursor: pointer; }
 .place-pool { grid-area: pool; }
 .place-flow { grid-area: flow; }
 .place-crowd { grid-area: crowd; }
-.node { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 108px; min-width: 0; text-align: center; }
-.node b, .node em, .node small { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--card); }
-.node b { font-size: 10px; letter-spacing: 0.08em; color: #9aa6bd; }
-.node em { font-style: normal; font-size: 13px; color: var(--text); }
-.node small { font-size: 9px; color: var(--muted); }
+.node { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 104px; max-width: 100%; min-width: 0; text-align: center; }
+.node b, .node small { display: block; width: 104px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--card); }
+.node b { font-size: 10px; letter-spacing: 0.04em; color: #d5dbe8; }
+.node small { font-size: 10px; color: var(--muted); }
 .node-icon {
   width: 34px; height: 34px; border-radius: 50%; border: 1px solid currentColor; display: grid; place-items: center;
   position: relative; background: #0c1016; box-shadow: 0 0 12px color-mix(in srgb, currentColor 45%, transparent);
@@ -126,11 +133,13 @@ button { cursor: pointer; }
   background: var(--green); color: #06210f; font-size: 9px; display: grid; place-items: center; font-style: normal;
 }
 .dial { grid-area: dial; position: relative; z-index: 1; width: min(100%, 280px); margin: 0 auto; display: flex; flex-direction: column; align-items: center; }
+.dial-face { position: relative; width: 100%; }
+.score-block { display: flex; flex-direction: column; align-items: center; width: 100%; }
 .arc { width: 100%; height: auto; display: block; filter: drop-shadow(0 0 10px rgba(255, 61, 110, 0.25)); }
 .arc-value, .knob { transition: stroke-dasharray 0.45s linear, cx 0.45s linear, cy 0.45s linear; }
 .tick-label { fill: #f4f7ff; font-size: 8px; font-family: "JetBrains Mono", monospace; letter-spacing: 0.04em; }
 .face {
-  position: absolute; left: 50%; top: 38%; width: 74px; height: 74px; border-radius: 50%; transform: translate(-50%, -50%);
+  position: absolute; left: 50%; top: 46%; width: 74px; height: 74px; border-radius: 50%; transform: translate(-50%, -50%);
   box-shadow: 0 0 0 8px #121826, 0 0 0 10px rgba(139, 92, 246, 0.95), 0 0 28px rgba(139, 92, 246, 0.55);
   animation: pulse 3.6s ease-in-out infinite;
 }
@@ -199,7 +208,26 @@ button { cursor: pointer; }
 @media (max-width: 980px) {
   .lower { grid-template-columns: minmax(0, 1fr); }
   .balance strong { font-size: 34px; }
-  .score-read b { font-size: 52px; }
+  .score-body { grid-template-columns: 112px minmax(0, 1fr) 136px; }
+  .gauge-grid { display: block; position: relative; width: 100%; aspect-ratio: 1 / 1.15; }
+  .spokes { display: none; }
+  .dial { display: contents; }
+  .node { position: absolute; width: 76px; max-width: 76px; z-index: 2; gap: 1px; }
+  .node b, .node small { width: 76px; max-width: 76px; }
+  .node b { font-size: 9px; letter-spacing: 0; }
+  .node small { font-size: 10px; }
+  .node-icon { width: 28px; height: 28px; }
+  .place-deployer { left: 50%; top: 0; transform: translateX(-50%); }
+  .place-noise { left: 0; top: 32%; transform: none; }
+  .place-pool { left: auto; right: 0; top: 32%; transform: none; }
+  .place-flow { left: 0; top: auto; bottom: 0; transform: none; }
+  .place-crowd { left: auto; right: 0; top: auto; bottom: 0; transform: none; }
+  .dial-face { position: absolute; left: 50%; top: 15%; width: 42%; transform: translateX(-50%); }
+  .face { width: 64px; height: 64px; top: 48%; }
+  .score-block { position: absolute; left: 50%; top: 62%; width: 34%; transform: translateX(-50%); z-index: 3; }
+  .score-read { margin: 0; }
+  .score-read b { font-size: 44px; }
+  .score-block .coin-line { width: 100%; max-width: 100%; justify-content: center; margin: 2px 0 0; overflow: hidden; }
 }
 @media (max-width: 720px) {
   .desk { padding: 12px; }
@@ -208,22 +236,51 @@ button { cursor: pointer; }
   .brand h1 { font-size: 15px; }
   .sub { font-size: 9px; }
   .balance strong { font-size: 22px; }
-  .balance small { font-size: 9px; max-width: 150px; }
-  .score-body { grid-template-columns: 70px minmax(0, 1fr) 108px; gap: 8px; }
-  .rules { font-size: 9px; }
-  .counters dd { font-size: 16px; }
-  .counters dt, .score-head { font-size: 8px; letter-spacing: 0.06em; }
-  .gauge-grid { grid-template-columns: 64px minmax(0, 1fr) 64px; }
-  .node { max-width: 68px; }
-  .node b { font-size: 8px; }
-  .node em { font-size: 11px; }
-  .node small { font-size: 8px; }
-  .node-icon { width: 26px; height: 26px; }
-  .face { width: 52px; height: 52px; top: 36%; }
-  .face i { width: 7px; height: 13px; }
-  .score-read { margin-top: -18px; }
-  .score-read b { font-size: 36px; }
-  .pill-lg { font-size: 13px; padding: 6px 8px; letter-spacing: 0.04em; }
-  .callout { font-size: 10px; padding: 6px; }
+  .balance small { font-size: 9px; max-width: 168px; }
   .chart-card canvas { height: 200px; }
+}
+@media (max-width: 480px) {
+  .score-card { padding: 10px; }
+  .score-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "gauge gauge"
+      "side verdict";
+    gap: 10px;
+  }
+  .gauge-grid { display: block; position: relative; width: 100%; aspect-ratio: 1 / 1.22; }
+  .spokes { display: none; }
+  .dial { display: contents; }
+  .node {
+    position: absolute; width: 76px; max-width: 76px; z-index: 2; gap: 1px;
+  }
+  .node b, .node small { width: 76px; max-width: 76px; }
+  .node b { font-size: 9px; letter-spacing: 0; }
+  .node small { font-size: 10px; }
+  .brand h1 { font-size: 12px; letter-spacing: -0.05em; }
+  .balance strong { font-size: 20px; }
+  .node-icon { width: 26px; height: 26px; }
+  .node-icon svg { width: 13px; height: 13px; }
+  .place-deployer { left: 50%; top: 0; transform: translateX(-50%); }
+  .place-noise { left: 0; top: 33%; transform: none; }
+  .place-pool { left: auto; right: 0; top: 33%; transform: none; }
+  .place-flow { left: 0; top: auto; bottom: 0; transform: none; }
+  .place-crowd { left: auto; right: 0; top: auto; bottom: 0; transform: none; }
+  .dial-face { position: absolute; left: 50%; top: 16%; width: 46%; transform: translateX(-50%); }
+  .face { width: 52px; height: 52px; top: 48%; }
+  .face i { width: 7px; height: 13px; }
+  .score-block {
+    position: absolute; left: 50%; top: 64%; transform: translateX(-50%);
+    width: 36%; z-index: 3;
+  }
+  .score-read { margin: 0; }
+  .score-read b { font-size: 36px; }
+  .score-block .coin-line { width: 100%; max-width: 100%; justify-content: center; margin: 2px 0 0; overflow: hidden; }
+  .counters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .counters dd { font-size: 16px; }
+  .counters dt, .score-head { font-size: 9px; letter-spacing: 0.06em; }
+  .pill-lg { font-size: 14px; padding: 6px 8px; letter-spacing: 0.04em; }
+  .rules { font-size: 9px; }
+  .callout { font-size: 10px; padding: 6px; }
+  .pos-card p, .flat, .verdict-note { font-size: 11px; }
 }

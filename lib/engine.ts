@@ -93,7 +93,8 @@ async function log(db: Db, action: string, message: string, extra: { symbol?: st
   if (action === "SKIP" || action === "SCORE") {
     const key = `${action}|${extra.symbol ?? ""}|${message}`;
     const seen = recentSkips.get(key) ?? 0;
-    if (Date.now() - seen < (action === "SCORE" ? 50_000 : 45_000)) return;
+    const windowMs = action === "SCORE" ? 50_000 : message.startsWith("held:") ? 600_000 : 45_000;
+    if (Date.now() - seen < windowMs) return;
     recentSkips.set(key, Date.now());
   }
   console.log(`[tick] ${action} ${extra.symbol ? "$" + extra.symbol + " " : ""}${message}`);
@@ -310,7 +311,8 @@ async function maybeEnter(db: Db, settings: Settings) {
   const openCount = rows.length;
   const slots = settings.maxOpenPositions - openCount;
   if (slots <= 0) {
-    await skip(db, rows[0]?.symbol ?? "BOOK", "already in position");
+    const names = [...new Set(rows.map((row) => row.symbol))];
+    await log(db, "SKIP", `held: ${names.join(", ") || "BOOK"}`);
     return;
   }
   const candidate = await db.query(
@@ -334,17 +336,18 @@ async function maybeEnter(db: Db, settings: Settings) {
   const cooldown = new Set(recent.rows.map((row) => String(row.mint)));
   const pending = await db.query(`SELECT mint FROM pending_orders WHERE status = 'pending'`);
   const waiting = new Set(pending.rows.map((row) => String(row.mint)));
+  const heldNames: string[] = [];
   let opened = 0;
   for (const { pick, scored } of picks) {
     const symbol = String(pick.symbol);
     const mint = String(pick.mint).trim();
     if (openMints.has(mint)) {
-      await skip(db, symbol, "already in position");
+      heldNames.push(symbol);
       continue;
     }
     openMints.add(mint);
     if (cooldown.has(mint) || waiting.has(mint)) {
-      await skip(db, symbol, "cooldown");
+      heldNames.push(symbol);
       continue;
     }
     if (!scored.buy) {
@@ -356,10 +359,7 @@ async function maybeEnter(db: Db, settings: Settings) {
       await skip(db, symbol, "no momentum signal");
       continue;
     }
-    if (opened >= slots) {
-      await skip(db, symbol, "already in position");
-      continue;
-    }
+    if (opened >= slots) continue;
     const { equity, cash } = await paperEquity(db);
     const solPrice = (await fetchSolPrice()) ?? 0;
     const network = networkFeeUsd(solPrice, settings.baseFeeLamports, settings.priorityFeeLamports);
@@ -416,7 +416,7 @@ async function maybeEnter(db: Db, settings: Settings) {
     }
     const held = await db.query(`SELECT id FROM positions WHERE status = 'open' AND mint = $1 LIMIT 1`, [mint]);
     if ((held.rowCount ?? 0) > 0) {
-      await skip(db, symbol, "already in position");
+      heldNames.push(symbol);
       continue;
     }
   if (settings.liveEnabled) {
@@ -475,6 +475,9 @@ async function maybeEnter(db: Db, settings: Settings) {
   });
     opened += 1;
     openMints.add(mint);
+  }
+  if (heldNames.length > 0) {
+    await log(db, "SKIP", `held: ${[...new Set(heldNames)].join(", ")}`);
   }
   if (entrySkips.length > 0) {
     const tally = new Map<string, number>();

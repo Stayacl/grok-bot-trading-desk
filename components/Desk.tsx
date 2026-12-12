@@ -222,17 +222,21 @@ export default function Desk() {
               <CheckNode key={check.id} check={check} on={revealed > index} place={check.id} />
             ))}
             <div className="dial">
-              <Gauge score={coin ? liveScore : 0} threshold={threshold} />
-              <div className="face" aria-hidden><i /><i /></div>
-              <div className="score-read">
-                <b>{coin ? liveScore : 0}</b>
-                <small>/100</small>
+              <div className="dial-face">
+                <Gauge score={coin ? liveScore : 0} threshold={threshold} />
+                <div className="face" aria-hidden><i /><i /></div>
               </div>
-              <p className="coin-line">
-                <Avatar symbol={coin?.symbol ?? "?"} />
-                <span>coin #{coin?.number ?? "0000"}</span>
-                <strong>{coin?.symbol ?? "—"}</strong>
-              </p>
+              <div className="score-block">
+                <div className="score-read">
+                  <b>{coin ? liveScore : 0}</b>
+                  <small>/100</small>
+                </div>
+                <p className="coin-line">
+                  <Avatar symbol={coin?.symbol ?? "?"} />
+                  <span>coin #{coin?.number ?? "0000"}</span>
+                  <strong>{coin?.symbol ?? "—"}</strong>
+                </p>
+              </div>
             </div>
           </div>
 
@@ -313,14 +317,14 @@ export default function Desk() {
           </div>
           <ol className="tape">
             {tape.length === 0 ? <li className="empty">waiting for the first score</li> : tape.map((row, index) => (
-              <li key={`${row.at}-${row.symbol}-${index}`} className={`${row.tag} ${row.symbol && row.symbol === coin?.symbol ? "hot" : ""}`}>
+              <li key={`${row.at}-${row.symbol ?? "held"}-${index}`} className={`${row.tag} ${row.symbol && row.symbol === coin?.symbol ? "hot" : ""}`}>
                 <div className="tape-top">
                   <time>{hm(new Date(row.at))}</time>
                   <span className="tag">{row.tag}</span>
-                  <b>#{row.number} {row.symbol ?? ""}</b>
+                  <b>{row.group ? row.detail : `#${row.number} ${row.symbol ?? ""}`}</b>
                   <em className={row.right.startsWith("-") ? "down" : row.right.startsWith("+") ? "up" : ""}>{row.right}</em>
                 </div>
-                {row.detail ? <p>└ {row.detail}</p> : null}
+                {!row.group && row.detail ? <p>└ {row.detail}</p> : null}
               </li>
             ))}
           </ol>
@@ -355,8 +359,7 @@ function CheckNode({ check, on, place }: { check: ScoreCheck; on: boolean; place
         <CheckGlyph id={check.id} />
         {on && check.passed ? <i className="badge-ok">✓</i> : null}
       </span>
-      <b>{check.label}</b>
-      <em>{on ? `+${check.points}` : "+0"}</em>
+      <b>{check.label} {on ? `+${check.points}` : "+0"}</b>
       <small>{on ? check.reason : "scoring"}</small>
     </div>
   );
@@ -386,7 +389,7 @@ function Gauge({ score, threshold }: { score: number; threshold: number }) {
   const value = track * (Math.max(0, Math.min(100, score)) / 100);
   const tick = polar(threshold, 39);
   const knob = polar(score, 39);
-  const label = polar(threshold, 48);
+  const label = polar(threshold, 42);
   return (
     <svg className="arc" viewBox="0 0 200 200" aria-hidden>
       <defs>
@@ -428,21 +431,46 @@ function latestCallout(closed: { symbol: string; pnl: number; at: string; reason
   return null;
 }
 
-function tapeOf(logs: LogRow[]): { at: string; tag: string; symbol: string | null; number: string; right: string; detail: string }[] {
-  const rows = [...logs].reverse().filter((row) => row.action === "SCORE" || row.action === "BUY" || row.action === "SELL" || (row.action === "SKIP" && row.symbol));
-  return rows.slice(0, 14).map((row) => {
+function tapeOf(logs: LogRow[]): { at: string; tag: string; symbol: string | null; number: string; right: string; detail: string; group?: boolean }[] {
+  const rows = [...logs].reverse().filter((row) => row.action === "SCORE" || row.action === "BUY" || row.action === "SELL" || (row.action === "SKIP" && (row.symbol || row.message.startsWith("held:"))));
+  const held = new Set<string>();
+  let heldAt = "";
+  const out: { at: string; tag: string; symbol: string | null; number: string; right: string; detail: string; group?: boolean }[] = [];
+  for (const row of rows) {
+    if (row.action === "SKIP" && (row.message.startsWith("held:") || /already in position|cooldown/i.test(row.message))) {
+      heldAt = heldAt || row.at;
+      if (row.message.startsWith("held:")) {
+        for (const name of row.message.slice(5).split(",")) {
+          const clean = name.trim();
+          if (clean) held.add(clean);
+        }
+      } else if (row.symbol) held.add(row.symbol);
+      continue;
+    }
     const parsed = row.action === "SCORE" ? (row.size != null ? Math.round(row.size) : scoreIn(row.message)) : null;
     const tag = tagOf(row.action, row.message, row.pnl);
     const right = row.action === "SELL" && row.pnl != null ? signed(row.pnl) : parsed != null ? `score ${parsed}` : "";
-    return {
+    out.push({
       at: row.at,
       tag,
       symbol: row.symbol,
       number: coinNumber(row.symbol || row.message),
       right,
       detail: detailOf(row.message, tag),
-    };
-  });
+    });
+  }
+  if (held.size > 0) {
+    out.unshift({
+      at: heldAt || rows[0]?.at || new Date().toISOString(),
+      tag: "SKIP",
+      symbol: null,
+      number: "",
+      right: "",
+      detail: `held: ${[...held].slice(0, 8).join(", ")}`,
+      group: true,
+    });
+  }
+  return out.slice(0, 14);
 }
 
 function tagOf(action: string, message: string, pnl: number | null): "SKIP" | "BUY" | "SELL" | "STOP" {
