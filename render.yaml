@@ -1,0 +1,21 @@
+# Render Blueprint: one free web service. Paper mode only.
+# Live trading stays off. Do not add WALLET_PRIVATE_KEY or SOLANA_RPC_URL here.
+# Set DATABASE_URL in the dashboard if you attach Postgres. Without it the book
+# is stored on the service disk, which the free plan wipes on restart.
+services:
+  - type: web
+    name: grok-bot-trading-desk
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: TRADING_MODE
+        value: paper
