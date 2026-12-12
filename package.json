@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev --hostname 0.0.0.0",
     "build": "next build",
-    "start": "next start --hostname 0.0.0.0 --port ${PORT:-3000}",
+    "start": "node --max-old-space-size=384 ./node_modules/next/dist/bin/next start --hostname 0.0.0.0 --port ${PORT:-3000}",
     "test": "tsx --test lib/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
@@ -13,7 +13,6 @@
     "node": "22.x"
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.3.14",
     "@solana/web3.js": "^1.98.4",
     "bs58": "^6.0.0",
     "next": "^15.5.7",

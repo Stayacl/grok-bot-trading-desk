@@ -24,6 +24,12 @@ export type ScannedPair = {
   swapFeePct: number | null;
 };
 
+const RESPONSE_CAP = 800_000;
+const SCAN_CONCURRENCY = 1;
+const MAX_MINTS = 32;
+const MAX_TRACKED = 32;
+const PAIR_BATCH = 16;
+
 async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -34,14 +40,44 @@ async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
     });
     if (res.status === 429) throw new Error("limite de débit");
     if (!res.ok) throw new Error(`http ${res.status}`);
-    return await res.json();
+    const reader = res.body?.getReader();
+    if (!reader) return null;
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > RESPONSE_CAP) {
+        await reader.cancel();
+        throw new Error("réponse trop volumineuse");
+      }
+      chunks.push(value);
+    }
+    const body = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
   } finally {
     clearTimeout(timer);
   }
 }
 
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
+async function eachLimited<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let cursor = 0;
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (cursor < items.length) {
+        const item = items[cursor++];
+        await fn(item);
+      }
+    }),
+  );
 }
 
 function collectMints(payload: unknown, into: Set<string>) {
@@ -51,6 +87,7 @@ function collectMints(payload: unknown, into: Set<string>) {
       ? (payload as { pairs: unknown[] }).pairs
       : [];
   for (const row of rows) {
+    if (into.size >= MAX_MINTS) return;
     if (typeof row !== "object" || row === null) continue;
     const rec = row as Record<string, unknown>;
     const chain = String(rec.chainId ?? "");
@@ -74,12 +111,70 @@ type RawPair = {
   fee?: number;
 };
 
-function bestPair(rows: RawPair[], mint: string): RawPair | null {
-  const matches = rows.filter(
-    (row) => row.chainId === "solana" && row.baseToken?.address === mint && isPubkey(row.pairAddress ?? ""),
-  );
-  matches.sort((a, b) => (b.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0));
-  return matches[0] ?? null;
+type SlimPair = {
+  mint: string;
+  symbol: string;
+  name: string;
+  pairAddress: string;
+  priceUsd?: string;
+  liquidityUsd: number;
+  pairCreatedAt: number | null;
+  changeH1: number;
+  changeH24: number;
+  volumeH24: number;
+  labels?: string[];
+  feeBps?: number;
+  fee?: number;
+};
+
+function slimPair(row: RawPair, allowMajor: boolean): SlimPair | null {
+  if (row.chainId !== "solana") return null;
+  const mint = row.baseToken?.address ?? "";
+  if (!isPubkey(mint) || !isPubkey(row.pairAddress ?? "")) return null;
+  if (!allowMajor && isMajorMint(mint)) return null;
+  return {
+    mint,
+    symbol: row.baseToken?.symbol ?? "",
+    name: (row.baseToken?.name ?? "").slice(0, 48),
+    pairAddress: row.pairAddress ?? "",
+    priceUsd: row.priceUsd,
+    liquidityUsd: row.liquidity?.usd ?? 0,
+    pairCreatedAt: typeof row.pairCreatedAt === "number" ? row.pairCreatedAt : null,
+    changeH1: row.priceChange?.h1 ?? 0,
+    changeH24: row.priceChange?.h24 ?? 0,
+    volumeH24: row.volume?.h24 ?? 0,
+    labels: row.labels,
+    feeBps: row.feeBps,
+    fee: row.fee,
+  };
+}
+
+function consider(into: Map<string, SlimPair>, pair: SlimPair, max: number) {
+  const prev = into.get(pair.mint);
+  if (prev) {
+    if (pair.liquidityUsd >= prev.liquidityUsd) into.set(pair.mint, pair);
+    return;
+  }
+  if (into.size >= max) {
+    let lowKey: string | null = null;
+    let low = Infinity;
+    for (const [mint, row] of into) {
+      if (row.liquidityUsd < low) {
+        low = row.liquidityUsd;
+        lowKey = mint;
+      }
+    }
+    if (lowKey == null || pair.liquidityUsd <= low) return;
+    into.delete(lowKey);
+  }
+  into.set(pair.mint, pair);
+}
+
+function absorb(payload: unknown, into: Map<string, SlimPair>, allowMajor: boolean, max: number) {
+  for (const row of pairsFrom(payload)) {
+    const slim = slimPair(row, allowMajor);
+    if (slim) consider(into, slim, max);
+  }
 }
 
 function mainLpLockedPct(markets: unknown): number | null {
@@ -114,7 +209,7 @@ function pairsFrom(payload: unknown): RawPair[] {
   return [];
 }
 
-export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 8): Promise<{
+export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 6): Promise<{
   pairsSeen: number;
   eligible: number;
   validated: number;
@@ -125,70 +220,62 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
 }> {
   const notes: string[] = [];
   const mints = new Set<string>();
-  const pairRows: RawPair[] = [];
-  for (const url of LIST_SOURCES) {
+  const best = new Map<string, SlimPair>();
+  await eachLimited(LIST_SOURCES, SCAN_CONCURRENCY, async (url) => {
     try {
       collectMints(await getJson(url), mints);
     } catch (error) {
       const label = url.includes("top") ? "boosts top" : url.includes("boost") ? "boosts" : "profils";
       notes.push(`source ${label}: ${error instanceof Error ? error.message : "erreur"}`);
     }
-  }
-  for (const query of SEARCHES) {
+  });
+  await eachLimited(SEARCHES, SCAN_CONCURRENCY, async (query) => {
     try {
-      const found = pairsFrom(await getJson(`${DEX}/latest/dex/search?q=${encodeURIComponent(query)}`));
-      for (const pair of found) {
-        if (pair.chainId !== "solana") continue;
-        const mint = pair.baseToken?.address ?? "";
-        if (!isPubkey(mint) || isMajorMint(mint)) continue;
-        mints.add(mint);
-        pairRows.push(pair);
-      }
+      absorb(await getJson(`${DEX}/latest/dex/search?q=${encodeURIComponent(query)}`), best, false, MAX_TRACKED);
     } catch (error) {
       notes.push(`recherche ${query}: ${error instanceof Error ? error.message : "erreur"}`);
     }
+  });
+  for (const mint of best.keys()) {
+    if (mints.size >= MAX_MINTS) break;
+    mints.add(mint);
   }
 
-  const covered = new Set(pairRows.map((pair) => pair.baseToken?.address).filter((mint): mint is string => Boolean(mint)));
-  const missing = [...mints].filter((mint) => !covered.has(mint)).slice(0, 90);
-  for (let i = 0; i < missing.length; i += 30) {
-    const slice = missing.slice(i, i + 30);
+  const missing = [...mints].filter((mint) => !best.has(mint)).slice(0, MAX_MINTS);
+  for (let i = 0; i < missing.length; i += PAIR_BATCH) {
+    const slice = missing.slice(i, i + PAIR_BATCH);
     try {
-      pairRows.push(...(asArray(await getJson(`${DEX}/tokens/v1/solana/${slice.join(",")}`)) as RawPair[]));
+      absorb(await getJson(`${DEX}/tokens/v1/solana/${slice.join(",")}`), best, false, MAX_TRACKED);
     } catch (error) {
       notes.push(`paires: ${error instanceof Error ? error.message : "erreur"}`);
       break;
     }
   }
-  const list = [...new Set([...covered, ...missing])];
-  const pairsSeen = list.length;
-  if (list.length === 0) {
+  const pairsSeen = best.size;
+  if (pairsSeen === 0) {
     return { pairsSeen: 0, eligible: 0, validated: 0, blocked: 0, fresh: 0, rows: [], notes };
   }
 
   const drafted: ScannedPair[] = [];
-  for (const mint of list) {
-    const pair = bestPair(pairRows, mint);
-    if (!pair) continue;
-    const liquidity = pair.liquidity?.usd ?? null;
+  for (const pair of best.values()) {
     const filtered = filterPair({
-      liquidityUsd: liquidity,
-      createdAtMs: typeof pair.pairCreatedAt === "number" ? pair.pairCreatedAt : null,
+      liquidityUsd: pair.liquidityUsd,
+      createdAtMs: pair.pairCreatedAt,
       now,
       settings,
     });
     const price = Number(pair.priceUsd);
     const base = {
-      mint,
-      symbol: cleanSymbol(pair.baseToken?.symbol),
-      name: (pair.baseToken?.name ?? "").slice(0, 48),
-      pairAddress: pair.pairAddress ?? "",
+      mint: pair.mint,
+      symbol: cleanSymbol(pair.symbol),
+      name: pair.name,
+      pairAddress: pair.pairAddress,
       priceUsd: Number.isFinite(price) ? price : 0,
-      liquidityUsd: liquidity ?? 0,
+      liquidityUsd: pair.liquidityUsd,
       ageHours: filtered.ok ? filtered.ageHours : 0,
-      changeH1: pair.priceChange?.h1 ?? 0,
-      changeH24: pair.priceChange?.h24 ?? 0,
-      volumeH24: pair.volume?.h24 ?? 0,
+      changeH1: pair.changeH1,
+      changeH24: pair.changeH24,
+      volumeH24: pair.volumeH24,
       decimals: null as number | null,
       rugScore: null as number | null,
       lpLockedPct: null as number | null,
@@ -209,7 +296,7 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   for (const row of toCheck) {
     try {
       const report = (await getJson(`${RUG}/${row.mint}/report`, 12_000)) as Record<string, unknown>;
-      const holders = Array.isArray(report.topHolders) ? report.topHolders : [];
+      const holders = Array.isArray(report.topHolders) ? report.topHolders.slice(0, 16) : [];
       let top = 0;
       let insider = 0;
       for (const holder of holders) {
@@ -219,7 +306,8 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
         if ((holder as { insider?: boolean }).insider) insider += pct;
       }
       const token = (report.token ?? {}) as { decimals?: number };
-      const risks = Array.isArray(report.risks) ? report.risks : [];
+      const risks = Array.isArray(report.risks) ? report.risks.slice(0, 16) : [];
+      const markets = Array.isArray(report.markets) ? report.markets.slice(0, 8) : report.markets;
       const danger = risks
         .filter((risk) => typeof risk === "object" && risk !== null && (risk as { level?: string }).level === "danger")
         .map((risk) => String((risk as { name?: string }).name ?? "risque danger"));
@@ -228,7 +316,7 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
         freezeAuthority: typeof report.freezeAuthority === "string" ? report.freezeAuthority : null,
         rugged: report.rugged === true,
         scoreNormalised: typeof report.score_normalised === "number" ? report.score_normalised : null,
-        lpLockedPct: mainLpLockedPct(report.markets),
+        lpLockedPct: mainLpLockedPct(markets),
         topHolderPct: holders.length ? top : null,
         insiderHolderPct: insider,
         dangerRisks: danger,
@@ -236,7 +324,7 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
       row.verdict = classified.verdict;
       row.reason = classified.reason;
       row.rugScore = typeof report.score_normalised === "number" ? report.score_normalised : null;
-      row.lpLockedPct = mainLpLockedPct(report.markets);
+      row.lpLockedPct = mainLpLockedPct(markets);
       row.topHolderPct = holders.length ? top : null;
       row.decimals = typeof token.decimals === "number" ? token.decimals : null;
     } catch (error) {
@@ -246,31 +334,33 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   }
 
   const fresh = eligibleRows.filter((row) => row.ageHours > 0 && row.ageHours <= 24).length;
+  const rank = { VALIDÉ: 0, BLOQUÉ: 1, PRUDENCE: 2, IGNORÉ: 3 };
+  const rows = drafted
+    .filter((row) => row.verdict !== "IGNORÉ")
+    .sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.liquidityUsd - a.liquidityUsd)
+    .slice(0, 20);
   return {
     pairsSeen,
     eligible: eligibleRows.length,
     validated: drafted.filter((row) => row.verdict === "VALIDÉ").length,
     blocked: drafted.filter((row) => row.verdict === "BLOQUÉ").length,
     fresh,
-    rows: drafted,
+    rows,
     notes,
   };
 }
 
 export async function fetchPrices(mints: string[]): Promise<Map<string, { price: number; pair: string }>> {
   const out = new Map<string, { price: number; pair: string }>();
-  const unique = [...new Set(mints.filter(isPubkey))];
-  for (let i = 0; i < unique.length; i += 30) {
-    const slice = unique.slice(i, i + 30);
-    if (slice.length === 0) continue;
-    const payload = await getJson(`${DEX}/tokens/v1/solana/${slice.join(",")}`);
-    const rows = asArray(payload) as RawPair[];
+  const unique = [...new Set(mints.filter(isPubkey))].slice(0, 20);
+  for (let i = 0; i < unique.length; i += 10) {
+    const slice = unique.slice(i, i + 10);
+    const best = new Map<string, SlimPair>();
+    absorb(await getJson(`${DEX}/tokens/v1/solana/${slice.join(",")}`), best, true, slice.length);
     for (const mint of slice) {
-      const pair = bestPair(rows, mint);
+      const pair = best.get(mint);
       const price = Number(pair?.priceUsd);
-      if (pair && Number.isFinite(price) && price > 0) {
-        out.set(mint, { price, pair: pair.pairAddress ?? "" });
-      }
+      if (pair && Number.isFinite(price) && price > 0) out.set(mint, { price, pair: pair.pairAddress });
     }
   }
   return out;
@@ -278,9 +368,9 @@ export async function fetchPrices(mints: string[]): Promise<Map<string, { price:
 
 export async function fetchSolPrice(): Promise<number | null> {
   try {
-    const payload = await getJson(`${DEX}/tokens/v1/solana/${SOL_FOR_PRICE}`);
-    const rows = asArray(payload) as RawPair[];
-    const pair = rows.find((row) => row.chainId === "solana" && Number(row.priceUsd) > 0);
+    const best = new Map<string, SlimPair>();
+    absorb(await getJson(`${DEX}/tokens/v1/solana/${SOL_FOR_PRICE}`), best, true, 4);
+    const pair = best.get(SOL_FOR_PRICE) ?? [...best.values()].find((row) => Number(row.priceUsd) > 0);
     const price = Number(pair?.priceUsd);
     return Number.isFinite(price) ? price : null;
   } catch {

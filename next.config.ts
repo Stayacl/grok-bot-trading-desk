@@ -4,7 +4,7 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
-  serverExternalPackages: ["pg", "@electric-sql/pglite", "@solana/web3.js", "bs58"],
+  serverExternalPackages: ["pg", "@solana/web3.js", "bs58"],
   outputFileTracingIncludes: {
     "*": ["./migrations/**/*.sql"],
   },

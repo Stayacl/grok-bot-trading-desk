@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 
-process.env.DATABASE_URL ??= "postgresql:///grokdesk?host=/var/run/postgresql";
-
 const MINT = "22222222222222222222222222222222222222222222";
 const PAIR = "33333333333333333333333333333333333333333333";
+const POSTGRES = "postgresql:///grokdesk?host=/var/run/postgresql";
 
 let price = 0.001;
 
@@ -14,14 +16,15 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-test("cycle papier : achat puis stop, sans fuite de clé", async () => {
+async function paperScenario(): Promise<void> {
   const secret = bs58.encode(Keypair.generate().secretKey);
   process.env.WALLET_PRIVATE_KEY = secret;
   delete process.env.SOLANA_RPC_URL;
-  const { ensureDb, query } = await import("./db");
+  const { ensureDb, query, resetDbForTests } = await import("./db");
   const { runCycle, killBot } = await import("./engine");
   const { loadDesk } = await import("./desk");
   const { readWalletView } = await import("./wallet");
+  await resetDbForTests();
   await ensureDb();
   await query(`
     TRUNCATE positions, trades, logs, pending_orders, candidates, equity_points, price_ticks RESTART IDENTITY
@@ -119,4 +122,23 @@ test("cycle papier : achat puis stop, sans fuite de clé", async () => {
     globalThis.fetch = original;
     delete process.env.WALLET_PRIVATE_KEY;
   }
+}
+
+test("cycle papier postgres : achat puis stop, sans fuite de clé", async () => {
+  process.env.DATABASE_URL = POSTGRES;
+  delete process.env.DESK_DATA_DIR;
+  await paperScenario();
+});
+
+test("cycle papier fichier : achat puis stop, sans PGlite", async () => {
+  delete process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL_UNPOOLED;
+  delete process.env.POSTGRES_URL;
+  delete process.env.POSTGRES_PRISMA_URL;
+  process.env.DESK_DATA_DIR = mkdtempSync(join(tmpdir(), "desk-"));
+  process.env.TRADING_MODE = "paper";
+  await paperScenario();
+  const { existsSync } = await import("node:fs");
+  assert.equal(existsSync(join(process.env.DESK_DATA_DIR, "desk.json")), true);
+  assert.equal(existsSync(join(process.env.DESK_DATA_DIR, "pglite")), false);
 });

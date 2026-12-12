@@ -32,7 +32,7 @@ Service web Node 22, plan gratuit, région Francfort. Le blueprint est `render.y
 - Start : `npm start` (écoute `0.0.0.0` et `PORT`)
 - Santé : `GET /healthz` (200 immédiat ; relance un cycle papier si le dernier a plus de 5 minutes)
 - `TRADING_MODE=paper` garde le mode réel éteint
-- `DATABASE_URL` est optionnel. S'il est présent, le livre est dans Postgres. Sinon il est dans `.data/pglite`, que le disque gratuit de Render efface à chaque redémarrage.
+- `DATABASE_URL` est optionnel. S'il est présent, le livre est dans Postgres (`pg`, tables créées au démarrage). Sinon il est dans `.data/desk.json`, que le disque gratuit de Render efface à chaque redémarrage.
 
 Ne pas définir `WALLET_PRIVATE_KEY` ni `SOLANA_RPC_URL` sur ce service.
 

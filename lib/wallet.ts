@@ -1,6 +1,16 @@
-import { Keypair, Connection, PublicKey } from "@solana/web3.js";
+import { createRequire } from "node:module";
+import type { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import { USDC_MINT, redact } from "./logic";
+
+const require = createRequire(import.meta.url);
+type Solana = typeof import("@solana/web3.js");
+let solanaLib: Solana | null = null;
+
+function solana(): Solana {
+  if (!solanaLib) solanaLib = require("@solana/web3.js") as Solana;
+  return solanaLib;
+}
 
 export type WalletSecrets = {
   walletPresent: boolean;
@@ -21,7 +31,7 @@ export function loadKeypair(): { ok: true; keypair: Keypair } | { ok: false; rea
   try {
     const bytes = bs58.decode(raw.trim());
     if (bytes.length !== 64) return { ok: false, reason: "illisible" };
-    return { ok: true, keypair: Keypair.fromSecretKey(bytes) };
+    return { ok: true, keypair: solana().Keypair.fromSecretKey(bytes) };
   } catch {
     return { ok: false, reason: "illisible" };
   }
@@ -67,6 +77,7 @@ export async function readWalletView(): Promise<WalletView> {
     return { configured: true, rpcConfigured: false, address, sol: null, usdc: null, error: null };
   }
   try {
+    const { Connection, PublicKey } = solana();
     const connection = new Connection(endpoint, "confirmed");
     const solLamports = await connection.getBalance(loaded.keypair.publicKey);
     const usdcAccounts = await connection.getParsedTokenAccountsByOwner(loaded.keypair.publicKey, {

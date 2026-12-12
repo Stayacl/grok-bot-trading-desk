@@ -1,5 +1,7 @@
-import { Connection, VersionedTransaction } from "@solana/web3.js";
+import { createRequire } from "node:module";
 import { feePctFromRoute, roundTripCostPct } from "./costs";
+
+const require = createRequire(import.meta.url);
 import { USDC_MINT, SOL_MINT, isPubkey, liveSendBlockers, redact, type LiveGateInput } from "./logic";
 import { loadKeypair, rpcUrl } from "./wallet";
 import { fetchSolPrice } from "./scanner";
@@ -166,6 +168,7 @@ export async function sendSwap(order: LiveOrder, gate: Omit<LiveGateInput, "wall
   });
   const raw = swap.swapTransaction;
   if (typeof raw !== "string" || raw.length < 20) throw new Error("transaction absente");
+  const { Connection, VersionedTransaction } = require("@solana/web3.js") as typeof import("@solana/web3.js");
   const tx = VersionedTransaction.deserialize(Buffer.from(raw, "base64"));
   tx.sign([loaded.keypair]);
   const connection = new Connection(endpoint, "confirmed");

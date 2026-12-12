@@ -1,6 +1,7 @@
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
+import type { Pool, QueryResult, QueryResultRow } from "pg";
+import { openFileBook, resetFileBookForTests } from "./filebook";
 
 export type Db = {
   query<T extends QueryResultRow = QueryResultRow>(sql: string, params?: unknown[]): Promise<QueryResult<T>>;
@@ -24,52 +25,65 @@ export function databaseUrl(): string | undefined {
   return undefined;
 }
 
-function sslFor(url: string): { rejectUnauthorized: false } | undefined {
-  if (/sslmode=(require|verify-ca|verify-full|no-verify)/i.test(url) || url.includes("render.com")) {
+/** SSL for hosted Postgres. Render's external URL needs it; the internal hostname does not. */
+export function postgresSsl(url: string): { rejectUnauthorized: false } | undefined {
+  if (/sslmode=disable/i.test(url)) return undefined;
+  let host = "";
+  try {
+    host = new URL(url.replace(/^postgres(ql)?:/i, "http:")).hostname;
+  } catch {
+    return undefined;
+  }
+  if (!host || host === "localhost" || host === "127.0.0.1" || host.endsWith(".internal")) return undefined;
+  if (host.includes("render.com") || /sslmode=(require|verify-ca|verify-full|no-verify|prefer)/i.test(url)) {
     return { rejectUnauthorized: false };
   }
   return undefined;
 }
 
-export function getPool(): Pool {
-  const url = databaseUrl();
-  if (!url) throw new Error("DATABASE_URL absent");
+function connectionString(url: string, ssl: { rejectUnauthorized: false } | undefined): string {
+  if (!ssl) return url;
+  return url
+    .replace(/([?&])(?:sslmode|ssl|sslcert|sslkey|sslrootcert)=[^&]*/gi, "$1")
+    .replace(/\?&/, "?")
+    .replace(/[?&]$/, "");
+}
+
+function sqlStatements(file: string): string[] {
+  return file
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.replace(/--[^\n]*/g, "").trim().length > 0);
+}
+
+async function openPg(url: string): Promise<Sql> {
+  const { Pool } = await import("pg");
+  const ssl = postgresSsl(url);
   if (!pool) {
-    pool = new Pool({ connectionString: url, max: 4, idleTimeoutMillis: 20_000, ssl: sslFor(url) });
+    pool = new Pool({
+      connectionString: connectionString(url, ssl),
+      max: 2,
+      idleTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 10_000,
+      ...(ssl ? { ssl } : {}),
+    });
     pool.on("error", () => {
       /* the next query surfaces the failure */
     });
   }
-  return pool;
+  const db = pool;
+  return {
+    query: (sql, params) => db.query(sql, params),
+    exec: async (sql) => {
+      for (const statement of sqlStatements(sql)) await db.query(statement);
+    },
+  };
 }
 
 async function openSql(): Promise<Sql> {
   const url = databaseUrl();
-  if (url) {
-    const db = getPool();
-    return {
-      query: (sql, params) => db.query(sql, params),
-      exec: async (sql) => {
-        await db.query(sql);
-      },
-    };
-  }
-  const { PGlite } = await import("@electric-sql/pglite");
-  const dir = process.env.DESK_DATA_DIR || join(process.cwd(), ".data", "pglite");
-  mkdirSync(dir, { recursive: true });
-  const local = new PGlite(dir);
-  await local.waitReady;
-  return {
-    query: async (sql, params) => {
-      const result = await local.query(sql, params as never[] | undefined);
-      const rows = result.rows as QueryResultRow[];
-      const rowCount = rows.length > 0 ? rows.length : (result.affectedRows ?? 0);
-      return { rows, rowCount } as QueryResult;
-    },
-    exec: async (sql) => {
-      await local.exec(sql);
-    },
-  };
+  if (!url) return openFileBook();
+  return openPg(url);
 }
 
 async function getSql(): Promise<Sql> {
@@ -87,7 +101,9 @@ export async function ensureDb(): Promise<void> {
     ready = (async () => {
       const db = await getSql();
       const dir = join(process.cwd(), "migrations");
-      const files = readdirSync(dir).filter((name) => name.endsWith(".sql")).sort();
+      const files = readdirSync(dir)
+        .filter((name) => name.endsWith(".sql"))
+        .sort();
       for (const name of files) {
         await db.exec(readFileSync(join(dir, name), "utf8"));
       }
@@ -102,6 +118,7 @@ export async function ensureDb(): Promise<void> {
 const owner = `desk-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
 export async function withLock<T>(fn: (db: Db) => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
+  await ensureDb();
   const db = await getSql();
   const locked = await db.query(
     `UPDATE cycle_lock
@@ -124,4 +141,11 @@ export async function query<T extends QueryResultRow = QueryResultRow>(sql: stri
   return db.query<T>(sql, params);
 }
 
-export type Client = PoolClient;
+export async function resetDbForTests(): Promise<void> {
+  const current = pool;
+  pool = null;
+  sqlPromise = null;
+  ready = null;
+  resetFileBookForTests();
+  if (current) await current.end().catch(() => undefined);
+}
