@@ -1,20 +1,20 @@
 import { after } from "next/server";
-import { ensureSchedulerLoop, maybeRunDue } from "@/lib/engine";
+import { ensureSchedulerLoop, runTick } from "@/lib/engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function wakePaperBot(): void {
+/** Fast liveness check. A due paper tick is kept alive after the response. */
+export function GET(): Response {
   try {
     ensureSchedulerLoop();
-    void maybeRunDue(false).catch(() => undefined);
+    after(() =>
+      runTick(false).catch((error: unknown) => {
+        console.log(`[tick] scanned=0 eligible=0 ${error instanceof Error ? error.message : "erreur"}`);
+      }),
+    );
   } catch {
-    /* a keep-alive ping must stay successful even if the book is down */
+    void runTick(false);
   }
-}
-
-/** Fast liveness check. A ping also runs a due paper tick without waiting for it. */
-export function GET(): Response {
-  after(wakePaperBot);
   return Response.json({ ok: true }, { status: 200, headers: { "cache-control": "no-store" } });
 }

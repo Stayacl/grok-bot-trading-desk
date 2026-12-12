@@ -25,12 +25,11 @@ export type ScannedPair = {
 };
 
 const RESPONSE_CAP = 800_000;
-const SCAN_CONCURRENCY = 1;
-const MAX_MINTS = 32;
-const MAX_TRACKED = 32;
-const PAIR_BATCH = 16;
+const MAX_MINTS = 12;
+const MAX_TRACKED = 24;
+const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&include=base_token";
 
-async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
+async function readJson(url: string, timeoutMs: number): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -66,18 +65,18 @@ async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
   }
 }
 
-async function eachLimited<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
-  if (items.length === 0) return;
-  let cursor = 0;
-  const workers = Math.max(1, Math.min(limit, items.length));
-  await Promise.all(
-    Array.from({ length: workers }, async () => {
-      while (cursor < items.length) {
-        const item = items[cursor++];
-        await fn(item);
-      }
-    }),
-  );
+async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
+  let last: Error = new Error("erreur");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await readJson(url, timeoutMs);
+    } catch (error) {
+      last = error instanceof Error ? error : new Error("erreur");
+      if (!last.message.includes("limite de débit") || attempt === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
+    }
+  }
+  throw last;
 }
 
 function collectMints(payload: unknown, into: Set<string>) {
@@ -194,12 +193,49 @@ function mainLpLockedPct(markets: unknown): number | null {
   return bestPct;
 }
 
-const LIST_SOURCES = [
-  `${DEX}/token-profiles/latest/v1`,
-  `${DEX}/token-boosts/latest/v1`,
-  `${DEX}/token-boosts/top/v1`,
-];
-const SEARCHES = ["pumpswap", "meteora", "raydium", "moonshot", "pump"];
+function absorbGecko(payload: unknown, into: Map<string, SlimPair>) {
+  if (typeof payload !== "object" || payload === null) return;
+  const body = payload as {
+    data?: unknown[];
+    included?: { id?: string; attributes?: { address?: string; symbol?: string; name?: string } }[];
+  };
+  const tokens = new Map<string, { address?: string; symbol?: string; name?: string }>();
+  for (const item of body.included ?? []) {
+    if (item.id && item.attributes) tokens.set(item.id, item.attributes);
+  }
+  for (const item of body.data ?? []) {
+    if (typeof item !== "object" || item === null) continue;
+    const pool = item as {
+      attributes?: Record<string, unknown>;
+      relationships?: { base_token?: { data?: { id?: string } } };
+    };
+    const attrs = pool.attributes ?? {};
+    const baseId = pool.relationships?.base_token?.data?.id ?? "";
+    const token = tokens.get(baseId);
+    const mint = token?.address || baseId.replace(/^solana_/, "");
+    const pairAddress = String(attrs.address ?? "");
+    if (!isPubkey(mint) || isMajorMint(mint) || !isPubkey(pairAddress)) continue;
+    const created = typeof attrs.pool_created_at === "string" ? Date.parse(attrs.pool_created_at) : Number.NaN;
+    const change = (attrs.price_change_percentage ?? {}) as { h1?: string; h24?: string };
+    const volume = (attrs.volume_usd ?? {}) as { h24?: string };
+    consider(
+      into,
+      {
+        mint,
+        symbol: token?.symbol ?? String(attrs.name ?? "").split("/")[0],
+        name: (token?.name ?? "").slice(0, 48),
+        pairAddress,
+        priceUsd: String(attrs.base_token_price_usd ?? ""),
+        liquidityUsd: Number(attrs.reserve_in_usd) || 0,
+        pairCreatedAt: Number.isFinite(created) ? created : null,
+        changeH1: Number(change.h1) || 0,
+        changeH24: Number(change.h24) || 0,
+        volumeH24: Number(volume.h24) || 0,
+      },
+      MAX_TRACKED,
+    );
+  }
+}
 
 function pairsFrom(payload: unknown): RawPair[] {
   if (Array.isArray(payload)) return payload as RawPair[];
@@ -221,34 +257,25 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   const notes: string[] = [];
   const mints = new Set<string>();
   const best = new Map<string, SlimPair>();
-  await eachLimited(LIST_SOURCES, SCAN_CONCURRENCY, async (url) => {
-    try {
-      collectMints(await getJson(url), mints);
-    } catch (error) {
-      const label = url.includes("top") ? "boosts top" : url.includes("boost") ? "boosts" : "profils";
-      notes.push(`source ${label}: ${error instanceof Error ? error.message : "erreur"}`);
-    }
-  });
-  await eachLimited(SEARCHES, SCAN_CONCURRENCY, async (query) => {
-    try {
-      absorb(await getJson(`${DEX}/latest/dex/search?q=${encodeURIComponent(query)}`), best, false, MAX_TRACKED);
-    } catch (error) {
-      notes.push(`recherche ${query}: ${error instanceof Error ? error.message : "erreur"}`);
-    }
-  });
-  for (const mint of best.keys()) {
-    if (mints.size >= MAX_MINTS) break;
-    mints.add(mint);
+  const failure = (error: unknown) => (error instanceof Error ? error.message : "erreur");
+  try {
+    collectMints(await getJson(`${DEX}/token-profiles/latest/v1`), mints);
+  } catch (error) {
+    notes.push(`profils: ${failure(error)}`);
   }
-
-  const missing = [...mints].filter((mint) => !best.has(mint)).slice(0, MAX_MINTS);
-  for (let i = 0; i < missing.length; i += PAIR_BATCH) {
-    const slice = missing.slice(i, i + PAIR_BATCH);
+  const missing = [...mints].slice(0, MAX_MINTS);
+  if (missing.length > 0) {
     try {
-      absorb(await getJson(`${DEX}/tokens/v1/solana/${slice.join(",")}`), best, false, MAX_TRACKED);
+      absorb(await getJson(`${DEX}/tokens/v1/solana/${missing.join(",")}`), best, false, MAX_TRACKED);
     } catch (error) {
-      notes.push(`paires: ${error instanceof Error ? error.message : "erreur"}`);
-      break;
+      notes.push(`paires: ${failure(error)}`);
+    }
+  }
+  if (best.size === 0) {
+    try {
+      absorbGecko(await getJson(GECKO), best);
+    } catch (error) {
+      notes.push(`gecko: ${failure(error)}`);
     }
   }
   const pairsSeen = best.size;

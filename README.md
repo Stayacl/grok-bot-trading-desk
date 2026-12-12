@@ -30,7 +30,8 @@ Service web Node 22, plan gratuit, région Francfort. Le blueprint est `render.y
 
 - Build : `npm ci && npm run build`
 - Start : `npm start` (écoute `0.0.0.0` et `PORT`)
-- Santé : `GET /healthz` (200 immédiat ; relance un cycle papier si le dernier a plus de 5 minutes)
+- Santé : `GET /healthz` (200 immédiat). Le ping garde ensuite vivant un cycle papier s'il est dû.
+- Cycle : `GET /api/cron` n'exige aucun en-tête. Il attend la fin du scan papier et écrit une ligne `[tick] scanned=N eligible=M` dans les logs du service.
 - `TRADING_MODE=paper` garde le mode réel éteint
 - `DATABASE_URL` est optionnel. S'il est présent, le livre est dans Postgres (`pg`, tables créées au démarrage). Sinon il est dans `.data/desk.json`, que le disque gratuit de Render efface à chaque redémarrage.
 
@@ -38,4 +39,4 @@ Ne pas définir `WALLET_PRIVATE_KEY` ni `SOLANA_RPC_URL` sur ce service.
 
 ## Limites
 
-Chaque cycle interroge les profils et les boosts DexScreener (latest et top) puis des recherches de paires Solana (pumpswap, meteora, raydium, moonshot, pump). DexScreener et RugCheck plafonnent le débit : RugCheck ne porte que sur les meilleurs éligibles. Beaucoup de memecoins récents sortent en PRUDENCE ou BLOQUÉ, et seuls les VALIDÉ sont tradés. Jupiter lite a aussi un quota.
+Chaque cycle lit les profils DexScreener les plus récents, puis une seule page de paires pour ces mints. Si DexScreener refuse (limite de débit), le cycle retombe sur les pools Solana tendance de GeckoTerminal. RugCheck ne porte que sur les meilleurs éligibles. Beaucoup de memecoins récents sortent en PRUDENCE ou BLOQUÉ, et seuls les VALIDÉ sont tradés. Jupiter lite a aussi un quota.

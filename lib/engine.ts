@@ -386,14 +386,20 @@ async function maybeEnter(db: Db, settings: Settings) {
   });
 }
 
-export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<void> {
+export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ scanned: number; eligible: number; notes: string[] }> {
   const settings = await loadSettings(db);
-  if (settings.killed) return;
+  if (settings.killed) return { scanned: 0, eligible: 0, notes: ["killed"] };
+  let scanned = 0;
+  let eligible = 0;
+  let notes: string[] = [];
   await db.query(`UPDATE bot_state SET scanning = $1 WHERE id = 1`, [opts.fullScan]);
   try {
     await manageOpen(db, settings, Date.now());
     if (opts.fullScan) {
       const scan = await scanMarket(settings);
+      scanned = scan.pairsSeen;
+      eligible = scan.eligible;
+      notes = scan.notes;
       for (const row of scan.rows) {
         await db.query(
           `INSERT INTO candidates (
@@ -438,11 +444,14 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<voi
       await db.query(`DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 400)`);
     }
   } catch (error) {
-    await db.query(`UPDATE bot_state SET last_error = $1 WHERE id = 1`, [redact(error instanceof Error ? error.message : "erreur").slice(0, 240)]);
-    await log(db, "SKIP", `cycle interrompu: ${error instanceof Error ? error.message : "erreur"}`, { level: "error" });
+    const message = redact(error instanceof Error ? error.message : "erreur").slice(0, 240);
+    notes = [message];
+    await db.query(`UPDATE bot_state SET last_error = $1 WHERE id = 1`, [message]);
+    await log(db, "SKIP", `cycle interrompu: ${message}`, { level: "error" });
   } finally {
     await db.query(`UPDATE bot_state SET scanning = false WHERE id = 1`);
   }
+  return { scanned, eligible, notes };
 }
 
 export async function decideOrder(db: Db, id: string, decision: "approve" | "reject"): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -585,10 +594,22 @@ export async function rearmBot(db: Db = { query }): Promise<void> {
   await log(db, "SKIP", "bot réarmé");
 }
 
-export async function maybeRunDue(forceScan = false): Promise<void> {
+export type TickResult = { scanned: number; eligible: number };
+
+const idleTick: TickResult = { scanned: 0, eligible: 0 };
+let inflight: Promise<TickResult> | null = null;
+
+function logTick(result: TickResult, note?: string): void {
+  console.log(`[tick] scanned=${result.scanned} eligible=${result.eligible}${note ? ` ${note}` : ""}`);
+}
+
+export async function maybeRunDue(forceScan = false): Promise<TickResult> {
   const locked = await withLock(async (db) => {
     const settings = await loadSettings(db);
-    if (settings.killed) return;
+    if (settings.killed) {
+      logTick(idleTick, "killed");
+      return idleTick;
+    }
     const state = await db.query<StateRow>(`SELECT last_scan_at, last_price_at, cash_usd FROM bot_state WHERE id = 1`);
     const row = state.rows[0];
     const now = Date.now();
@@ -596,19 +617,45 @@ export async function maybeRunDue(forceScan = false): Promise<void> {
     const lastPrice = row?.last_price_at ? new Date(row.last_price_at).getTime() : 0;
     const scanDue = forceScan || now - lastScan >= settings.scanIntervalSec * 1000;
     const priceDue = now - lastPrice >= 15_000;
-    if (!scanDue && !priceDue) return;
-    await runCycle(db, { fullScan: scanDue });
+    if (!scanDue && !priceDue) return idleTick;
+    const result = await runCycle(db, { fullScan: scanDue });
+    if (scanDue) logTick(result, result.notes[0]);
+    return { scanned: result.scanned, eligible: result.eligible };
   });
-  if (!locked.ok) return;
+  if (!locked.ok) {
+    logTick(idleTick, "busy");
+    return idleTick;
+  }
+  return locked.value;
 }
 
-let loop: ReturnType<typeof setInterval> | null = null;
+/** One shared tick. A forced scan waits for the current tick, then runs. The promise stays referenced until it finishes. */
+let lastFinished = 0;
+
+export function runTick(forceScan = false): Promise<TickResult> {
+  if (!forceScan && inflight) return inflight;
+  if (!forceScan && Date.now() - lastFinished < 10_000) return Promise.resolve(idleTick);
+  const previous = inflight ?? Promise.resolve(idleTick);
+  const job = previous.then(() => maybeRunDue(forceScan));
+  let tracked: Promise<TickResult>;
+  tracked = job.finally(() => {
+    lastFinished = Date.now();
+    if (inflight === tracked) inflight = null;
+  });
+  inflight = tracked;
+  return job;
+}
 
 export function ensureSchedulerLoop(): void {
   const g = globalThis as { __deskLoop?: boolean };
   if (g.__deskLoop) return;
   g.__deskLoop = true;
-  setTimeout(() => void maybeRunDue(true).catch(() => undefined), 400);
-  loop = setInterval(() => void maybeRunDue(false).catch(() => undefined), 15_000);
+  const kick = (force: boolean) => {
+    void runTick(force).catch((error: unknown) => {
+      logTick(idleTick, error instanceof Error ? error.message : "erreur");
+    });
+  };
+  setTimeout(() => kick(true), 400);
+  const loop = setInterval(() => kick(false), 15_000);
   if (loop.unref) loop.unref();
 }

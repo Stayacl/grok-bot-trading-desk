@@ -1,21 +1,13 @@
-import { ensureDb } from "@/lib/db";
-import { ensureSchedulerLoop, maybeRunDue } from "@/lib/engine";
-import { authorize } from "@/lib/http";
+import { runTick } from "@/lib/engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-async function run(request: Request): Promise<Response> {
-  const fromPlatform = request.headers.get("x-vercel-cron") === "1";
-  if (!fromPlatform) {
-    const identity = await authorize(request);
-    if (identity instanceof Response) return identity;
-  }
-  await ensureDb();
-  ensureSchedulerLoop();
-  await maybeRunDue(true);
-  return Response.json({ ok: true });
+/** Paper tick. No auth header: Render has no Cursor identity, and the handler only scans. */
+async function run(): Promise<Response> {
+  const tick = await runTick(true);
+  return Response.json({ ok: true, scanned: tick.scanned, eligible: tick.eligible }, { headers: { "cache-control": "no-store" } });
 }
 
 export const GET = run;
