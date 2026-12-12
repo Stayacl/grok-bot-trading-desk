@@ -26,6 +26,7 @@ type Settings = {
   priorityFeeLamports: number;
   platformFeePct: number;
   maxRoundTripPct: number;
+  resetBook?: boolean;
 };
 
 export default function SettingsPanel({
@@ -64,6 +65,7 @@ export default function SettingsPanel({
     autoApprove: settings.autoApprove,
     capitalCapUsd: String(settings.capitalCapUsd),
     maxOpenPositions: String(settings.maxOpenPositions),
+    resetBook: false,
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -97,6 +99,7 @@ export default function SettingsPanel({
       autoApprove: form.autoApprove,
       capitalCapUsd: Number(form.capitalCapUsd),
       maxOpenPositions: Number(form.maxOpenPositions),
+      resetBook: form.resetBook,
     };
     const res = await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     setBusy(false);
@@ -139,6 +142,7 @@ export default function SettingsPanel({
         <label className="field">Coût aller-retour max (%)<input value={form.maxRoundTripPct} onChange={(e) => set("maxRoundTripPct", e.target.value)} /></label>
         <label className="field">Plafond de capital réel ($)<input value={form.capitalCapUsd} onChange={(e) => set("capitalCapUsd", e.target.value)} /></label>
         <label className="field">Positions ouvertes max<input value={form.maxOpenPositions} onChange={(e) => set("maxOpenPositions", e.target.value)} /></label>
+        <label className="field check"><input type="checkbox" checked={form.resetBook} onChange={(e) => set("resetBook", e.target.checked)} /> Remettre le papier à 10 000 $ (ferme les positions ouvertes)</label>
         <label className="field check"><input type="checkbox" checked={form.liveEnabled} onChange={(e) => set("liveEnabled", e.target.checked)} /> Activer le mode réel</label>
         <label className="field check"><input type="checkbox" checked={form.autoApprove} onChange={(e) => set("autoApprove", e.target.checked)} /> Approuver les ordres réels automatiquement</label>
         <p>Secrets : clé {liveReady.wallet ? "présente" : "absente"} · RPC {liveReady.rpc ? "présent" : "absent"}. L'adresse publique seulement est affichée.</p>

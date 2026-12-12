@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  atrPercent,
+  cappedRiskPct,
+  costGate,
+  dailyLossHit,
+  heatAllows,
+  reentryBlocked,
+  regimeFromChanges,
+  riskSizeUsd,
+  summarizePerformance,
+} from "./strategy";
+
+test("SOL above the short window is risk-on, a down hour is risk-off", () => {
+  assert.equal(regimeFromChanges(1.2, -2), "RISK-ON");
+  assert.equal(regimeFromChanges(-2, -1), "RISK-OFF");
+  assert.equal(regimeFromChanges(null, null), "RISK-OFF");
+});
+
+test("1% risk and a 6% stop sizes to about 16.7% of equity, then the 5% cap", () => {
+  assert.equal(riskSizeUsd(10_000, 10_000, 0.06, 0.01, 0.05), 500);
+  assert.equal(riskSizeUsd(10_000, 10_000, 0.2, 0.01, 0.25), 500);
+});
+
+test("heat blocks a new risk that would push the book through 6%", () => {
+  assert.equal(heatAllows(10_000, 500, 100), true);
+  assert.equal(heatAllows(10_000, 550, 100), false);
+});
+
+test("the expected move must clear three times the round trip", () => {
+  assert.equal(costGate(0.02, 0.012), false);
+  assert.equal(costGate(0.05, 0.012), true);
+});
+
+test("a -3% day pauses new entries", () => {
+  const now = Date.parse("2026-12-12T18:00:00Z");
+  assert.equal(dailyLossHit([{ pnl: -320, at: now - 60_000 }], 10_000, now), true);
+  assert.equal(dailyLossHit([{ pnl: -50, at: now - 60_000 }], 10_000, now), false);
+});
+
+test("a loss blocks the same mint for six hours and a second re-entry is refused", () => {
+  const now = Date.now();
+  assert.equal(
+    reentryBlocked({ mint: "A", sells: [{ mint: "A", pnl: -10, at: now - 3_600_000 }], buys: [], now }),
+    "cooldown 6h after loss",
+  );
+  assert.equal(
+    reentryBlocked({
+      mint: "A",
+      sells: [],
+      buys: [
+        { mint: "A", at: now - 20_000_000 },
+        { mint: "A", at: now - 10_000_000 },
+      ],
+      now,
+    }),
+    "re-entry already used today",
+  );
+});
+
+test("ATR is a fraction of price and half-Kelly never raises the 1% risk", () => {
+  const flat = Array.from({ length: 20 }, (_, i) => ({ h: 1.02, l: 0.98, c: 1 + i * 0.001 }));
+  const atr = atrPercent(flat);
+  assert.ok(atr != null && atr > 0 && atr < 0.1);
+  const capped = cappedRiskPct(0.01, { wins: 18, losses: 12, avgWin: 20, avgLoss: 10 });
+  assert.ok(capped <= 0.01);
+});
+
+test("expectancy is the mean R and profit factor is gross win over gross loss", () => {
+  const stats = summarizePerformance({
+    sells: [
+      { pnl: 20, risk: 10, at: Date.now() },
+      { pnl: -10, risk: 10, at: Date.now() },
+    ],
+    equity: [{ equity: 100 }, { equity: 90 }, { equity: 110 }],
+    startEquity: 100,
+    now: Date.now(),
+  });
+  assert.equal(stats.expectancyR, 0.5);
+  assert.equal(stats.profitFactor, 2);
+  assert.ok(stats.payoff === 2);
+  assert.ok(stats.maxDrawdown > 0);
+});

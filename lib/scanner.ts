@@ -12,9 +12,15 @@ export type ScannedPair = {
   priceUsd: number;
   liquidityUsd: number;
   ageHours: number;
+  changeM5: number;
   changeH1: number;
+  changeH6: number;
   changeH24: number;
+  volumeM5: number;
+  volumeH1: number;
   volumeH24: number;
+  buysH1: number;
+  sellsH1: number;
   decimals: number | null;
   verdict: "VALIDÉ" | "PRUDENCE" | "BLOQUÉ" | "IGNORÉ";
   reason: string;
@@ -25,8 +31,8 @@ export type ScannedPair = {
 };
 
 const RESPONSE_CAP = 800_000;
-const MAX_MINTS = 12;
-const MAX_TRACKED = 24;
+const MAX_MINTS = 16;
+const MAX_TRACKED = 36;
 const CACHE_MS = 5 * 60_000;
 const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&include=base_token";
 
@@ -39,6 +45,8 @@ const SOURCES: Source[] = [
   { name: "recherche", url: `${DEX}/latest/dex/search?q=solana`, kind: "pairs" },
   { name: "gecko trending", url: GECKO, kind: "gecko" },
   { name: "gecko new", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1&include=base_token", kind: "gecko" },
+  { name: "gecko new 2", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=2&include=base_token", kind: "gecko" },
+  { name: "gecko new 3", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=3&include=base_token", kind: "gecko" },
 ];
 
 let sourceCursor = 0;
@@ -132,8 +140,9 @@ type RawPair = {
   priceUsd?: string;
   liquidity?: { usd?: number };
   pairCreatedAt?: number;
-  priceChange?: { h1?: number; h24?: number };
-  volume?: { h24?: number };
+  priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+  volume?: { m5?: number; h1?: number; h24?: number };
+  txns?: { h1?: { buys?: number; sells?: number } };
   labels?: string[];
   feeBps?: number;
   fee?: number;
@@ -147,9 +156,15 @@ type SlimPair = {
   priceUsd?: string;
   liquidityUsd: number;
   pairCreatedAt: number | null;
+  changeM5: number;
   changeH1: number;
+  changeH6: number;
   changeH24: number;
+  volumeM5: number;
+  volumeH1: number;
   volumeH24: number;
+  buysH1: number;
+  sellsH1: number;
   labels?: string[];
   feeBps?: number;
   fee?: number;
@@ -168,9 +183,15 @@ function slimPair(row: RawPair, allowMajor: boolean): SlimPair | null {
     priceUsd: row.priceUsd,
     liquidityUsd: row.liquidity?.usd ?? 0,
     pairCreatedAt: typeof row.pairCreatedAt === "number" ? row.pairCreatedAt : null,
+    changeM5: row.priceChange?.m5 ?? 0,
     changeH1: row.priceChange?.h1 ?? 0,
+    changeH6: row.priceChange?.h6 ?? 0,
     changeH24: row.priceChange?.h24 ?? 0,
+    volumeM5: row.volume?.m5 ?? 0,
+    volumeH1: row.volume?.h1 ?? 0,
     volumeH24: row.volume?.h24 ?? 0,
+    buysH1: row.txns?.h1?.buys ?? 0,
+    sellsH1: row.txns?.h1?.sells ?? 0,
     labels: row.labels,
     feeBps: row.feeBps,
     fee: row.fee,
@@ -245,8 +266,9 @@ function absorbGecko(payload: unknown, into: Map<string, SlimPair>) {
     const pairAddress = String(attrs.address ?? "");
     if (!isPubkey(mint) || isMajorMint(mint) || !isPubkey(pairAddress)) continue;
     const created = typeof attrs.pool_created_at === "string" ? Date.parse(attrs.pool_created_at) : Number.NaN;
-    const change = (attrs.price_change_percentage ?? {}) as { h1?: string; h24?: string };
-    const volume = (attrs.volume_usd ?? {}) as { h24?: string };
+    const change = (attrs.price_change_percentage ?? {}) as { m5?: string; h1?: string; h6?: string; h24?: string };
+    const volume = (attrs.volume_usd ?? {}) as { m5?: string; h1?: string; h24?: string };
+    const txns = (attrs.transactions ?? {}) as { h1?: { buys?: number; sells?: number } };
     consider(
       into,
       {
@@ -257,9 +279,15 @@ function absorbGecko(payload: unknown, into: Map<string, SlimPair>) {
         priceUsd: String(attrs.base_token_price_usd ?? ""),
         liquidityUsd: Number(attrs.reserve_in_usd) || 0,
         pairCreatedAt: Number.isFinite(created) ? created : null,
+        changeM5: Number(change.m5) || 0,
         changeH1: Number(change.h1) || 0,
+        changeH6: Number(change.h6) || 0,
         changeH24: Number(change.h24) || 0,
+        volumeM5: Number(volume.m5) || 0,
+        volumeH1: Number(volume.h1) || 0,
         volumeH24: Number(volume.h24) || 0,
+        buysH1: Number(txns.h1?.buys) || 0,
+        sellsH1: Number(txns.h1?.sells) || 0,
       },
       MAX_TRACKED,
     );
@@ -297,7 +325,7 @@ async function loadOneSource(notes: string[], failure: (error: unknown) => strin
   return [...found.values()];
 }
 
-export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 6): Promise<{
+export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 8): Promise<{
   pairsSeen: number;
   eligible: number;
   validated: number;
@@ -341,9 +369,15 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
       priceUsd: Number.isFinite(price) ? price : 0,
       liquidityUsd: pair.liquidityUsd,
       ageHours: filtered.ok ? filtered.ageHours : 0,
+      changeM5: pair.changeM5,
       changeH1: pair.changeH1,
+      changeH6: pair.changeH6,
       changeH24: pair.changeH24,
+      volumeM5: pair.volumeM5,
+      volumeH1: pair.volumeH1,
       volumeH24: pair.volumeH24,
+      buysH1: pair.buysH1,
+      sellsH1: pair.sellsH1,
       decimals: null as number | null,
       rugScore: null as number | null,
       lpLockedPct: null as number | null,
@@ -415,7 +449,7 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   const rows = drafted
     .filter((row) => row.verdict !== "IGNORÉ")
     .sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.liquidityUsd - a.liquidityUsd)
-    .slice(0, 20);
+    .slice(0, 24);
   return {
     pairsSeen,
     eligible: eligibleRows.length,
@@ -595,6 +629,45 @@ export async function fetchPrices(mints: string[]): Promise<Map<string, { price:
   const out = new Map<string, { price: number; pair: string }>();
   for (const [mint, quote] of quotes) out.set(mint, { price: quote.price, pair: quote.pair });
   return out;
+}
+
+export async function readRegime(): Promise<"RISK-ON" | "RISK-OFF"> {
+  try {
+    const payload = await getJson(`${DEX}/tokens/v1/solana/${SOL_FOR_PRICE}`);
+    const rows = Array.isArray(payload) ? payload : [];
+    let h1: number | null = null;
+    let h6: number | null = null;
+    for (const row of rows) {
+      const change = (row as { priceChange?: { h1?: number; h6?: number } }).priceChange;
+      if (!change) continue;
+      if (typeof change.h1 === "number") h1 = change.h1;
+      if (typeof change.h6 === "number") h6 = change.h6;
+    }
+    if (h1 == null && h6 == null) return "RISK-OFF";
+    if ((h1 ?? -99) > 0 || ((h6 ?? -99) > 0 && (h1 ?? 0) > -1)) return "RISK-ON";
+    return "RISK-OFF";
+  } catch {
+    return "RISK-OFF";
+  }
+}
+
+export async function fetchAtrPct(pair: string): Promise<number | null> {
+  if (!isPubkey(pair)) return null;
+  try {
+    const payload = (await getJson(
+      `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pair}/ohlcv/minute?aggregate=5&limit=40&currency=usd`,
+      6000,
+      1,
+    )) as { data?: { attributes?: { ohlcv_list?: number[][] } } };
+    const bars = (payload.data?.attributes?.ohlcv_list ?? [])
+      .map((row) => ({ h: row[2], l: row[3], c: row[4] }))
+      .filter((row) => row.c > 0)
+      .reverse();
+    const { atrPercent } = await import("./strategy");
+    return atrPercent(bars);
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchSolPrice(): Promise<number | null> {

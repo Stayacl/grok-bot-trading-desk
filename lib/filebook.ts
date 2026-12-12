@@ -65,6 +65,8 @@ function freshBook(): Book {
       max_round_trip_pct: 0.03,
       buy_score_min: 70,
       pace_version: 0,
+      strategy_version: 0,
+      reset_book: false,
     },
     bot_state: {
       id: 1,
@@ -84,6 +86,9 @@ function freshBook(): Book {
       sol_balance: null,
       usdc_balance: null,
       wallet_checked_at: null,
+      regime: null,
+      reset_at: null,
+      strategy_since: null,
     },
     cycle_lock: { id: 1, owner: null, until: null },
     candidates: [],
@@ -467,6 +472,10 @@ function upsertCandidate(current: Book, params: unknown[]): QueryResult {
     lp_locked_pct: params[14],
     top_holder_pct: params[15],
     swap_fee_pct: params[16],
+    change_m5: params[17] ?? prev?.change_m5 ?? null,
+    volume_h1: params[18] ?? prev?.volume_h1 ?? null,
+    buys_h1: params[19] ?? prev?.buys_h1 ?? null,
+    sells_h1: params[20] ?? prev?.sells_h1 ?? null,
     updated_at: nowIso(),
   };
   if (prev) Object.assign(prev, row);

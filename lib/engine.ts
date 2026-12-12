@@ -4,14 +4,14 @@ import { describeFees, fitEntrySize, networkFeeUsd, planEntry, planExit } from "
 import {
   applySell,
   managePosition,
-  positionSizeUsd,
   redact,
   type BookPosition,
   type Settings,
 } from "./logic";
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
-import { fetchSolPrice, quoteHeld, scanMarket } from "./scanner";
+import { fetchAtrPct, fetchSolPrice, quoteHeld, readRegime, scanMarket } from "./scanner";
+import { cappedRiskPct, costGate, dailyLossHit, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -45,6 +45,7 @@ type PosRow = {
   platform_fee_pct: number | null;
   network_fee_usd: number | null;
   fees_usd: number | null;
+  initial_stop?: number | null;
 };
 
 function n(value: unknown): number {
@@ -83,6 +84,7 @@ export async function loadSettings(db: Db = { query }): Promise<Settings> {
     platformFeePct: row.platform_fee_pct == null ? 0 : n(row.platform_fee_pct),
     maxRoundTripPct: row.max_round_trip_pct == null ? 0.03 : n(row.max_round_trip_pct),
     buyScoreMin: row.buy_score_min == null ? 70 : n(row.buy_score_min),
+    resetBook: row.reset_book === true,
   };
 }
 
@@ -138,6 +140,7 @@ function toBook(row: PosRow): BookPosition {
     tokenAmount: row.token_amount,
     costLeft: row.cost_left,
     stopPrice: row.stop_price,
+    initialStop: row.initial_stop == null ? row.stop_price : n(row.initial_stop),
     tpDone: row.tp_done,
     openedAtMs: new Date(row.opened_at).getTime(),
     realized: row.realized_pnl,
@@ -315,6 +318,24 @@ async function maybeEnter(db: Db, settings: Settings) {
     await log(db, "SKIP", `held: ${names.join(", ") || "BOOK"}`);
     return;
   }
+  const regime = await readRegime();
+  await db.query(`UPDATE bot_state SET regime = $1 WHERE id = 1`, [regime]);
+  if (regime !== "RISK-ON") {
+    await log(db, "SKIP", "régime RISK-OFF");
+    return;
+  }
+  const history = await db.query(`SELECT side, mint, pnl_usd, size_usd, at FROM trades ORDER BY at DESC LIMIT 120`);
+  const sells = history.rows
+    .filter((row) => row.side === "SELL")
+    .map((row) => ({ mint: String(row.mint), pnl: n(row.pnl_usd), at: new Date(String(row.at)).getTime(), size: n(row.size_usd) }));
+  const buys = history.rows
+    .filter((row) => row.side === "BUY")
+    .map((row) => ({ mint: String(row.mint), at: new Date(String(row.at)).getTime() }));
+  const marked = await paperEquity(db);
+  if (dailyLossHit(sells, settings.startingEquityUsd || marked.equity, Date.now())) {
+    await log(db, "SKIP", "daily loss limit -3%");
+    return;
+  }
   const candidate = await db.query(
     `SELECT * FROM candidates
      WHERE (verdict = 'VALIDÉ' OR verdict = 'PRUDENCE') AND price_usd > 0
@@ -330,10 +351,6 @@ async function maybeEnter(db: Db, settings: Settings) {
     return;
   }
   const openMints = new Set(rows.map((row) => row.mint.trim()));
-  const recent = await db.query(
-    `SELECT mint FROM trades WHERE side = 'BUY' AND at > now() - interval '30 minutes'`,
-  );
-  const cooldown = new Set(recent.rows.map((row) => String(row.mint)));
   const pending = await db.query(`SELECT mint FROM pending_orders WHERE status = 'pending'`);
   const waiting = new Set(pending.rows.map((row) => String(row.mint)));
   const heldNames: string[] = [];
@@ -346,8 +363,22 @@ async function maybeEnter(db: Db, settings: Settings) {
       continue;
     }
     openMints.add(mint);
-    if (cooldown.has(mint) || waiting.has(mint)) {
-      heldNames.push(symbol);
+    if (waiting.has(mint)) {
+      openMints.delete(mint);
+      await skip(db, symbol, "ordre en attente");
+      continue;
+    }
+    const again = reentryBlocked({ mint, sells, buys, now: Date.now() });
+    if (again) {
+      openMints.delete(mint);
+      await skip(db, symbol, again);
+      continue;
+    }
+    const move = Math.max(n(pick.change_h1), n(pick.change_m5)) / 100;
+    const feePct = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
+    if (!costGate(move, feePct * 2 + settings.slippageBps / 10_000)) {
+      openMints.delete(mint);
+      await skip(db, symbol, "move does not cover 3x costs");
       continue;
     }
     if (!scored.buy) {
@@ -364,7 +395,25 @@ async function maybeEnter(db: Db, settings: Settings) {
     const solPrice = (await fetchSolPrice()) ?? 0;
     const network = networkFeeUsd(solPrice, settings.baseFeeLamports, settings.priorityFeeLamports);
     const budget = settings.liveEnabled ? cash : Math.max(0, cash - network);
-    const desired = positionSizeUsd(equity, budget, settings);
+    const atr = pick.pair_address ? await fetchAtrPct(String(pick.pair_address)) : null;
+    const stopPct = stopPercent(atr, settings.stopLossPct);
+    const winners = sells.filter((row) => row.pnl > 0);
+    const losers = sells.filter((row) => row.pnl <= 0);
+    const sample = winners.length + losers.length >= 30
+      ? {
+          wins: winners.length,
+          losses: losers.length,
+          avgWin: winners.reduce((sum, row) => sum + row.pnl, 0) / winners.length,
+          avgLoss: Math.abs(losers.reduce((sum, row) => sum + row.pnl, 0) / Math.max(1, losers.length)),
+        }
+      : null;
+    const desired = riskSizeUsd(equity, budget, stopPct, cappedRiskPct(settings.riskPct, sample), settings.maxPositionPct);
+    const openHeat = heatUsd(rows.map((row) => ({ size: row.cost_left, entry: row.entry_price, stop: row.initial_stop ?? row.stop_price })));
+    if (!heatAllows(equity, openHeat, desired * stopPct)) {
+      openMints.delete(mint);
+      await skip(db, symbol, "portfolio heat");
+      continue;
+    }
     const price = n(pick.price_usd);
     const liquidity = n(pick.liquidity_usd);
     if (!(desired > 0) || !(price > 0)) {
@@ -457,12 +506,12 @@ async function maybeEnter(db: Db, settings: Settings) {
   const inserted = await db.query(
     `INSERT INTO positions (
       mode, mint, symbol, pair_address, decimals, status, entry_price, entry_mid, mark_price, peak_price,
-      size_usd, initial_tokens, token_amount, cost_left, stop_price, liquidity_usd, swap_fee_pct,
+      size_usd, initial_tokens, token_amount, cost_left, stop_price, initial_stop, liquidity_usd, swap_fee_pct,
       platform_fee_pct, network_fee_usd, fees_usd
-    ) VALUES ('paper',$1,$2,$3,$4,'open',$5,$6,$6,$6,$7,$8,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+    ) VALUES ('paper',$1,$2,$3,$4,'open',$5,$6,$6,$6,$7,$8,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
     [
       mint, symbol, pick.pair_address ?? null, pick.decimals ?? null, plan.fill, price, plan.notional,
-      plan.tokens, plan.cost, price * (1 - settings.stopLossPct), liquidity, swapFee, settings.platformFeePct,
+      plan.tokens, plan.cost, price * (1 - stopPct), price * (1 - stopPct), liquidity, swapFee, settings.platformFeePct,
       network, plan.fees.feeUsd,
     ],
   );
@@ -505,12 +554,14 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ s
         await db.query(
           `INSERT INTO candidates (
             mint, symbol, name, pair_address, price_usd, liquidity_usd, age_hours, change_h1, change_h24,
-            volume_h24, decimals, verdict, verdict_reason, rug_score, lp_locked_pct, top_holder_pct, swap_fee_pct, updated_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now())
+            volume_h24, decimals, verdict, verdict_reason, rug_score, lp_locked_pct, top_holder_pct, swap_fee_pct,
+            change_m5, volume_h1, buys_h1, sells_h1, updated_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now())
           ON CONFLICT (mint) DO UPDATE SET
             symbol = EXCLUDED.symbol, name = EXCLUDED.name, pair_address = EXCLUDED.pair_address,
             price_usd = EXCLUDED.price_usd, liquidity_usd = EXCLUDED.liquidity_usd, age_hours = EXCLUDED.age_hours,
             change_h1 = EXCLUDED.change_h1, change_h24 = EXCLUDED.change_h24, volume_h24 = EXCLUDED.volume_h24,
+            change_m5 = EXCLUDED.change_m5, volume_h1 = EXCLUDED.volume_h1, buys_h1 = EXCLUDED.buys_h1, sells_h1 = EXCLUDED.sells_h1,
             decimals = COALESCE(EXCLUDED.decimals, candidates.decimals),
             verdict = EXCLUDED.verdict, verdict_reason = EXCLUDED.verdict_reason, rug_score = EXCLUDED.rug_score,
             lp_locked_pct = EXCLUDED.lp_locked_pct, top_holder_pct = EXCLUDED.top_holder_pct,
@@ -518,7 +569,7 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ s
           [
             row.mint, row.symbol, row.name, row.pairAddress, row.priceUsd, row.liquidityUsd, row.ageHours,
             row.changeH1, row.changeH24, row.volumeH24, row.decimals, row.verdict, row.reason, row.rugScore,
-            row.lpLockedPct, row.topHolderPct, row.swapFeePct,
+            row.lpLockedPct, row.topHolderPct, row.swapFeePct, row.changeM5, row.volumeH1, row.buysH1, row.sellsH1,
           ],
         );
       }

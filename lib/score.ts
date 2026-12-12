@@ -31,9 +31,12 @@ export type ScoreInput = {
   volumeH24: number;
   liquidityUsd: number;
   maxAgeDays: number;
+  changeM5?: number | null;
+  buysH1?: number | null;
+  sellsH1?: number | null;
 };
 
-const MAX = { deployer: 18, noise: 14, pool: 14, flow: 36, crowd: 18 } as const;
+const MAX = { deployer: 16, noise: 12, pool: 12, flow: 28, crowd: 16 } as const;
 
 export function coinNumber(key: string): string {
   let hash = 2166136261;
@@ -137,11 +140,21 @@ function pool(input: ScoreInput): { check: ScoreCheck; veto: boolean } {
 function flow(input: ScoreInput): ScoreCheck {
   const turnover = input.liquidityUsd > 0 ? input.volumeH24 / input.liquidityUsd : 0;
   const alive = input.changeH1 > -2 || input.changeH24 > 0;
-  if (input.changeH1 > 0 && input.changeH24 > -5 && turnover >= 0.08 && turnover <= 8) {
-    return { id: "flow", label: "FLOW", points: MAX.flow, max: MAX.flow, passed: true, reason: "separate buyers" };
+  const extended = (input.changeM5 ?? 0) > 18;
+  const buys = input.buysH1 ?? null;
+  const sells = input.sellsH1 ?? null;
+  const sellPressure = buys != null && sells != null && sells > buys * 1.2;
+  if (extended) {
+    return { id: "flow", label: "FLOW", points: 6, max: MAX.flow, passed: false, reason: "extended pump" };
+  }
+  if (sellPressure) {
+    return { id: "flow", label: "FLOW", points: 6, max: MAX.flow, passed: false, reason: "sellers in control" };
+  }
+  if (input.changeH1 > 0 && input.changeH1 < 25 && input.changeH24 > -5 && turnover >= 0.08 && turnover <= 4) {
+    return { id: "flow", label: "FLOW", points: MAX.flow, max: MAX.flow, passed: true, reason: "volume confirms" };
   }
   if (alive && input.volumeH24 > 0) {
-    return { id: "flow", label: "FLOW", points: 16, max: MAX.flow, passed: true, reason: "buyers still present" };
+    return { id: "flow", label: "FLOW", points: 12, max: MAX.flow, passed: true, reason: "buyers still present" };
   }
   return { id: "flow", label: "FLOW", points: 4, max: MAX.flow, passed: false, reason: "no separate buyers" };
 }
@@ -208,6 +221,12 @@ export function scoreCandidate(
     volumeH24?: unknown;
     liquidity_usd?: unknown;
     liquidityUsd?: unknown;
+    change_m5?: unknown;
+    changeM5?: unknown;
+    buys_h1?: unknown;
+    buysH1?: unknown;
+    sells_h1?: unknown;
+    sellsH1?: unknown;
   },
   maxAgeDays: number,
   threshold: number,
@@ -230,6 +249,9 @@ export function scoreCandidate(
       volumeH24: num(row.volume_h24 ?? row.volumeH24),
       liquidityUsd: num(row.liquidity_usd ?? row.liquidityUsd),
       maxAgeDays,
+      changeM5: maybe(row.change_m5 ?? row.changeM5),
+      buysH1: maybe(row.buys_h1 ?? row.buysH1),
+      sellsH1: maybe(row.sells_h1 ?? row.sellsH1),
     },
     threshold,
   );

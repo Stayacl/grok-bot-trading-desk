@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, type Settings } from "./logic";
 import { loadSettings } from "./engine";
 import { reconcilePnl } from "./pnl";
 import { coinNumber, scoreCandidate, type ScoreCheck } from "./score";
+import { summarizePerformance, type Perf } from "./strategy";
 import { quoteHeld, type MarkQuote } from "./scanner";
 import { secretFlags } from "./wallet";
 
@@ -77,6 +78,8 @@ export type DeskPayload = {
   scanning: boolean;
   lastScanAt: string | null;
   lastError: string | null;
+  regime: "RISK-ON" | "RISK-OFF" | "—";
+  performance: Perf;
 };
 
 function n(value: unknown): number {
@@ -126,6 +129,15 @@ export function emptyDesk(error: string): DeskPayload {
     scanning: false,
     lastScanAt: null,
     lastError: error,
+    regime: "—",
+    performance: emptyPerf(),
+  };
+}
+
+function emptyPerf(): Perf {
+  return {
+    trades: 0, wins: 0, losses: 0, winRate: 0, avgWin: 0, avgLoss: 0, payoff: 0,
+    expectancyUsd: 0, expectancyR: 0, profitFactor: 0, maxDrawdown: 0, fees: 0, dailyPnl: 0,
   };
 }
 
@@ -209,6 +221,16 @@ export async function loadDesk(): Promise<DeskPayload> {
     open: positions.map((item) => ({ cost: item.size, value: item.value })),
   });
   const feeSum = await query(`SELECT COALESCE(SUM(fees_usd), 0) AS v FROM trades`);
+  const sellQ = await query(`SELECT pnl_usd, size_usd, fees_usd, at FROM trades WHERE side = 'SELL' ORDER BY at DESC LIMIT 200`);
+  const resetAt = row.reset_at ? new Date(String(row.reset_at)).getTime() : 0;
+  const sellRows = sellQ.rows
+    .map((item) => ({
+      pnl: n(item.pnl_usd),
+      risk: Math.max(1, n(item.size_usd) * (settings.stopLossPct || 0.06)),
+      at: new Date(String(item.at)).getTime(),
+      fees: n(item.fees_usd),
+    }))
+    .filter((item) => !resetAt || item.at >= resetAt);
   const statsQ = await query(
     `SELECT
        COUNT(*) FILTER (WHERE side = 'BUY') AS buys,
@@ -372,5 +394,12 @@ export async function loadDesk(): Promise<DeskPayload> {
     scanning: row.scanning === true,
     lastScanAt: row.last_scan_at ? new Date(String(row.last_scan_at)).toISOString() : null,
     lastError: row.last_error ? String(row.last_error) : null,
+    regime: row.regime === "RISK-ON" || row.regime === "RISK-OFF" ? row.regime : "—",
+    performance: summarizePerformance({
+      sells: sellRows,
+      equity: equityCurve.map((point) => ({ equity: point.equity })),
+      startEquity: start,
+      now,
+    }),
   };
 }

@@ -61,6 +61,18 @@ type DeskData = {
   settings: Settings;
   scanning: boolean;
   lastError: string | null;
+  regime: "RISK-ON" | "RISK-OFF" | "—";
+  performance: {
+    trades: number;
+    winRate: number;
+    payoff: number;
+    expectancyUsd: number;
+    expectancyR: number;
+    profitFactor: number;
+    maxDrawdown: number;
+    fees: number;
+    dailyPnl: number;
+  };
 };
 
 const CHECK_COLOR: Record<string, string> = {
@@ -194,6 +206,16 @@ export default function Desk() {
       {data?.error && <div className="banner warn">{data.error}</div>}
       {data?.lastError && <div className="banner warn">{data.lastError}</div>}
 
+      <section className="perf" aria-label="Performance">
+        <span>E {signed(data?.performance?.expectancyUsd ?? 0)} · {(data?.performance?.expectancyR ?? 0).toFixed(2)}R</span>
+        <span>PF {pf(data?.performance?.profitFactor ?? 0)}</span>
+        <span>PAYOFF {pf(data?.performance?.payoff ?? 0)}</span>
+        <span>DD {(100 * (data?.performance?.maxDrawdown ?? 0)).toFixed(1)}%</span>
+        <span>FEES {usd(data?.performance?.fees ?? 0)}</span>
+        <span className={(data?.performance?.dailyPnl ?? 0) >= 0 ? "on" : "off"}>DAY {signed(data?.performance?.dailyPnl ?? 0)}</span>
+        <span className={data?.regime === "RISK-ON" ? "on" : "off"}>{data?.regime ?? "—"}</span>
+      </section>
+
       <section className="score-card">
         <div className="score-head">
           <span>5 CHECKS · ONE JOB EACH · SCORE OUT OF 100</span>
@@ -265,9 +287,9 @@ export default function Desk() {
             <table className="rules">
               <tbody>
                 <tr><td>buys at {threshold}+</td><td className="up">yes</td></tr>
-                <tr><td>stop -{pct(data?.settings.stopLossPct ?? 0.08)}%</td><td className="down">on</td></tr>
-                <tr><td>spot only</td><td>yes</td></tr>
-                <tr><td>coins at a time</td><td>{data?.settings.maxOpenPositions ?? 1}</td></tr>
+                <tr><td>risk {pct(data?.settings.riskPct ?? 0.01)}% / stop ATR</td><td className="down">on</td></tr>
+                <tr><td>heat 6% · day -3%</td><td>on</td></tr>
+                <tr><td>+1.5R / +2R · cooldown 6h</td><td>{data?.settings.maxOpenPositions ?? 5}</td></tr>
               </tbody>
             </table>
           </div>
@@ -509,6 +531,11 @@ function fmt(value: number): string {
 
 function pct(value: number): number {
   return Math.round(value * 100);
+}
+
+function pf(value: number): string {
+  if (!Number.isFinite(value)) return "∞";
+  return value.toFixed(2);
 }
 
 function hm(date: Date): string {

@@ -126,6 +126,30 @@ async function applyPace(db: Sql): Promise<void> {
   console.log("[tick] pace 8 positions · 2% size · scan 75s");
 }
 
+async function applyStrategy(db: Sql): Promise<void> {
+  const current = await db.query(`SELECT strategy_version FROM settings WHERE id = 1`);
+  const version = Number(current.rows[0]?.strategy_version ?? 0);
+  if (version >= 1) return;
+  await db.query(
+    `UPDATE settings SET risk_pct = 0.01, max_position_pct = 0.05, max_open_positions = 5, buy_score_min = 80, stop_loss_pct = 0.06, time_stop_sec = 2700, strategy_version = 1 WHERE id = 1`,
+  );
+  await db.query(`UPDATE bot_state SET strategy_since = now() WHERE id = 1 AND strategy_since IS NULL`);
+  console.log("[tick] strategy 1% risk · 5 positions · score 80 · ATR stop");
+}
+
+/** Flattens the paper book only when settings.reset_book was turned on. Default is off. */
+export async function applyBookResetIfRequested(db?: Sql): Promise<boolean> {
+  const sql = db ?? (await getSql());
+  const flag = await sql.query(`SELECT reset_book FROM settings WHERE id = 1`);
+  if (flag.rows[0]?.reset_book !== true) return false;
+  const amount = startEquityUsd();
+  await sql.query(`UPDATE positions SET status = 'closed', close_reason = 'book reset' WHERE status = 'open'`);
+  await sql.query(`UPDATE bot_state SET cash_usd = $1, book_version = 3, reset_at = now() WHERE id = 1`, [amount]);
+  await sql.query(`UPDATE settings SET starting_equity_usd = $1, capital_cap_usd = $1, reset_book = false WHERE id = 1`, [amount]);
+  console.log(`[tick] paper book reset to ${amount} on request`);
+  return true;
+}
+
 export async function ensureDb(): Promise<void> {
   if (!ready) {
     ready = (async () => {
@@ -139,6 +163,8 @@ export async function ensureDb(): Promise<void> {
       }
       await applyBankroll(db);
       await applyPace(db);
+      await applyStrategy(db);
+      await applyBookResetIfRequested(db);
     })().catch((error) => {
       ready = null;
       throw error;

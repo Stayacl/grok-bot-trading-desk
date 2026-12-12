@@ -45,6 +45,7 @@ export type Settings = {
   priorityFeeLamports: number;
   platformFeePct: number;
   maxRoundTripPct: number;
+  resetBook: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -73,6 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   priorityFeeLamports: 50_000,
   platformFeePct: 0,
   maxRoundTripPct: 0.03,
+  resetBook: false,
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -133,6 +135,7 @@ export function sanitizeSettings(input: unknown, base: Settings = DEFAULT_SETTIN
     priorityFeeLamports: Math.round(clamp(num(src.priorityFeeLamports, base.priorityFeeLamports), 0, 2_000_000)),
     platformFeePct: clamp(num(src.platformFeePct, base.platformFeePct), 0, 0.01),
     maxRoundTripPct: clamp(num(src.maxRoundTripPct, base.maxRoundTripPct), 0.005, 0.15),
+    resetBook: bool(src.resetBook, false),
   };
 }
 
@@ -230,6 +233,7 @@ export type BookPosition = {
   tokenAmount: number;
   costLeft: number;
   stopPrice: number;
+  initialStop?: number;
   tpDone: number;
   openedAtMs: number;
   realized: number;
@@ -256,45 +260,45 @@ function exitInput(pos: BookPosition, mid: number, tokens: number, cost: number)
   };
 }
 
-/** Stops, trailing and take-profit use net P&L after round-trip costs. Does not mutate the input. */
+/** Stops, trailing and take-profit use net P&L after round-trip costs. Does not mutate the input.
+ *  Initial risk R is the entry-to-stop distance. Partials fire at +1.5R and +2R. A time stop
+ *  only fires when the trade is still below entry. */
 export function managePosition(pos: BookPosition, price: number, now: number, settings: Settings): ExitAction {
   const next: BookPosition = { ...pos, mark: price, peak: Math.max(pos.peak, price) };
   if (!(price > 0) || !(next.tokenAmount > 0) || !(next.costLeft > 0)) return { kind: "hold", position: next };
 
+  const entry = next.entryMid > 0 ? next.entryMid : next.entry;
+  const anchor = next.initialStop && next.initialStop > 0 && next.initialStop < entry ? next.initialStop : next.stopPrice;
+  const riskPct = entry > anchor && anchor > 0 ? Math.min(0.25, Math.max(0.03, (entry - anchor) / entry)) : settings.stopLossPct;
   const full = planExit(exitInput(next, price, next.tokenAmount, next.costLeft));
   const atPeak = planExit(exitInput(next, next.peak, next.tokenAmount, next.costLeft));
-  next.stopPrice = priceForNet(exitInput(next, 0, next.tokenAmount, next.costLeft), -settings.stopLossPct);
+  const trailed = priceForNet(exitInput(next, 0, next.tokenAmount, next.costLeft), Math.max(0, atPeak.pnlPct - riskPct));
+  if (atPeak.pnlPct >= 1.5 * riskPct && trailed > next.stopPrice) next.stopPrice = trailed;
 
-  if (full.pnlPct <= -settings.stopLossPct) {
+  if (full.pnlPct <= -riskPct) {
     return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "stop-loss", fractionLabel: "100%" };
   }
-  if (atPeak.pnlPct >= settings.trailingActivatePct && full.pnlPct <= atPeak.pnlPct - settings.trailingDistancePct) {
+  if (atPeak.pnlPct >= 1.5 * riskPct && full.pnlPct <= atPeak.pnlPct - riskPct) {
     return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "trailing stop", fractionLabel: "100%" };
   }
 
   const ageSec = (now - next.openedAtMs) / 1000;
-  if (ageSec >= settings.timeStopSec && full.pnlPct < settings.trailingActivatePct) {
-    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "time stop", fractionLabel: "100%" };
+  if (ageSec >= settings.timeStopSec && full.pnlPct < 0) {
+    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "no progress", fractionLabel: "100%" };
   }
 
-  if (next.tpDone < settings.takeProfitLadder.length) {
-    const frac = settings.takeProfitFractions[next.tpDone] ?? 0.33;
-    const desired = next.initialTokens * frac;
-    const last = next.tpDone >= settings.takeProfitLadder.length - 1;
-    const sellTokens = last ? next.tokenAmount : Math.min(next.tokenAmount, desired);
-    const sliceCost = next.costLeft * (sellTokens / next.tokenAmount);
-    const rung = settings.takeProfitLadder[next.tpDone];
-    if (sellTokens > 0 && sliceCost > 0) {
-      const slice = planExit(exitInput(next, price, sellTokens, sliceCost));
-      if (slice.pnlPct >= rung) {
-        return {
-          kind: "sell",
-          position: next,
-          tokens: sellTokens,
-          reason: `take-profit +${Math.round(rung * 100)}% net`,
-          fractionLabel: last ? "reste" : `${Math.round(frac * 100)}%`,
-        };
-      }
+  const rung = next.tpDone === 0 ? 1.5 * riskPct : next.tpDone === 1 ? 2 * riskPct : null;
+  if (rung != null && full.pnlPct >= rung) {
+    const frac = 0.5;
+    const sellTokens = Math.min(next.tokenAmount, next.initialTokens * frac);
+    if (sellTokens > 0 && sellTokens < next.tokenAmount * 0.98) {
+      return {
+        kind: "sell",
+        position: next,
+        tokens: sellTokens,
+        reason: `take-profit +${next.tpDone === 0 ? "1.5" : "2"}R`,
+        fractionLabel: "50%",
+      };
     }
   }
 

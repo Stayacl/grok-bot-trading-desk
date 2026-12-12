@@ -1,4 +1,4 @@
-import { ensureDb, query } from "@/lib/db";
+import { applyBookResetIfRequested, ensureDb, query } from "@/lib/db";
 import { loadSettings } from "@/lib/engine";
 import { authorize, sameOrigin } from "@/lib/http";
 import { sanitizeSettings } from "@/lib/logic";
@@ -22,7 +22,7 @@ export async function POST(request: Request): Promise<Response> {
       time_stop_sec = $12, slippage_bps = $13, live_enabled = $14, auto_approve = $15,
       capital_cap_usd = $16, max_open_positions = $17, default_swap_fee_pct = $18,
       base_fee_lamports = $19, priority_fee_lamports = $20,       platform_fee_pct = $21,
-      max_round_trip_pct = $22, buy_score_min = $23, updated_at = now()
+      max_round_trip_pct = $22, buy_score_min = $23, reset_book = $24, updated_at = now()
      WHERE id = 1`,
     [
       next.scanIntervalSec,
@@ -48,7 +48,9 @@ export async function POST(request: Request): Promise<Response> {
       next.platformFeePct,
       next.maxRoundTripPct,
       next.buyScoreMin,
+      next.resetBook,
     ],
   );
-  return Response.json({ ok: true, settings: next });
+  if (next.resetBook) await applyBookResetIfRequested();
+  return Response.json({ ok: true, settings: { ...next, resetBook: false } });
 }

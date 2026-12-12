@@ -1,0 +1,10 @@
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS strategy_version integer NOT NULL DEFAULT 0;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS reset_book boolean NOT NULL DEFAULT false;
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS initial_stop double precision;
+ALTER TABLE bot_state ADD COLUMN IF NOT EXISTS regime text;
+ALTER TABLE bot_state ADD COLUMN IF NOT EXISTS reset_at timestamptz;
+ALTER TABLE bot_state ADD COLUMN IF NOT EXISTS strategy_since timestamptz;
+ALTER TABLE candidates ADD COLUMN IF NOT EXISTS change_m5 double precision;
+ALTER TABLE candidates ADD COLUMN IF NOT EXISTS volume_h1 double precision;
+ALTER TABLE candidates ADD COLUMN IF NOT EXISTS buys_h1 double precision;
+ALTER TABLE candidates ADD COLUMN IF NOT EXISTS sells_h1 double precision;

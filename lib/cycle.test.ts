@@ -64,6 +64,7 @@ async function paperScenario(): Promise<void> {
         priceUsd: "150",
         liquidity: { usd: 50_000_000 },
         pairCreatedAt: Date.now() - 400 * 86_400_000,
+        priceChange: { h1: 1.4, h6: 3.1 },
       }]);
     }
     if (url.includes("tokens/v1")) {
