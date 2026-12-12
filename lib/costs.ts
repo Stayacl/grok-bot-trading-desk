@@ -146,6 +146,47 @@ export function planEntry(input: {
   };
 }
 
+/** Largest notional that stays within 2% of pool liquidity and still clears slippage and round-trip caps. */
+export function fitEntrySize(input: {
+  desiredUsd: number;
+  mid: number;
+  liquidityUsd: number;
+  swapFeePct: number;
+  platformFeePct: number;
+  networkFeeUsd: number;
+  slippageCap: number;
+  maxRoundTripPct: number;
+}): number {
+  const poolCap = input.liquidityUsd > 0 ? input.liquidityUsd * 0.02 : 0;
+  const ceiling = Math.min(input.desiredUsd, poolCap);
+  if (!(ceiling >= 1) || !(input.mid > 0)) return 0;
+  const accepts = (notional: number) =>
+    planEntry({
+      mid: input.mid,
+      notionalUsd: notional,
+      liquidityUsd: input.liquidityUsd,
+      swapFeePct: input.swapFeePct,
+      platformFeePct: input.platformFeePct,
+      networkFeeUsd: input.networkFeeUsd,
+      slippageCap: input.slippageCap,
+      maxRoundTripPct: input.maxRoundTripPct,
+    }).ok;
+  if (accepts(ceiling)) return Math.round(ceiling * 100) / 100;
+  let lo = 1;
+  let hi = ceiling;
+  let best = 0;
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) / 2;
+    if (accepts(mid)) {
+      best = mid;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return best >= 1 ? Math.round(best * 100) / 100 : 0;
+}
+
 export type ExitPlan = {
   fill: number;
   proceeds: number;

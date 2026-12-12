@@ -19,3 +19,5 @@ services:
         value: production
       - key: TRADING_MODE
         value: paper
+      - key: START_EQUITY
+        value: "10000"

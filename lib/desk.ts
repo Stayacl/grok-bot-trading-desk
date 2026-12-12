@@ -66,9 +66,9 @@ export function emptyDesk(error: string): DeskPayload {
     mode: "paper",
     liveReady: liveReady(),
     wallet: { address: null, sol: null, usdc: null },
-    equity: 30,
-    cash: 30,
-    startEquity: 30,
+    equity: 10_000,
+    cash: 10_000,
+    startEquity: 10_000,
     pnlPct: 0,
     tradeCount: 0,
     wins: 0,
@@ -115,7 +115,7 @@ export async function loadDesk(): Promise<DeskPayload> {
   }
   const equity = cash + marked;
   const feeSum = await query(`SELECT COALESCE(SUM(fees_usd), 0) AS v FROM trades`);
-  const start = settings.startingEquityUsd || 30;
+  const start = settings.startingEquityUsd || 10_000;
   const statsQ = await query(
     `SELECT
        COUNT(*) FILTER (WHERE side = 'BUY') AS buys,

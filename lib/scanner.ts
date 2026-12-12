@@ -27,7 +27,25 @@ export type ScannedPair = {
 const RESPONSE_CAP = 800_000;
 const MAX_MINTS = 12;
 const MAX_TRACKED = 24;
+const CACHE_MS = 5 * 60_000;
 const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&include=base_token";
+
+type Source = { name: string; url: string; kind: "mints" | "pairs" | "gecko" };
+
+const SOURCES: Source[] = [
+  { name: "profils", url: `${DEX}/token-profiles/latest/v1`, kind: "mints" },
+  { name: "boosts", url: `${DEX}/token-boosts/latest/v1`, kind: "mints" },
+  { name: "boosts top", url: `${DEX}/token-boosts/top/v1`, kind: "mints" },
+  { name: "recherche", url: `${DEX}/latest/dex/search?q=solana`, kind: "pairs" },
+  { name: "gecko", url: GECKO, kind: "gecko" },
+];
+
+let sourceCursor = 0;
+let pairCache: { at: number; pairs: SlimPair[] } | null = null;
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function readJson(url: string, timeoutMs: number): Promise<unknown> {
   const ctrl = new AbortController();
@@ -73,7 +91,7 @@ async function getJson(url: string, timeoutMs = 8000): Promise<unknown> {
     } catch (error) {
       last = error instanceof Error ? error : new Error("erreur");
       if (!last.message.includes("limite de débit") || attempt === 2) break;
-      await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
+      await new Promise((resolve) => setTimeout(resolve, 1_200 * (attempt + 1)));
     }
   }
   throw last;
@@ -245,6 +263,29 @@ function pairsFrom(payload: unknown): RawPair[] {
   return [];
 }
 
+async function loadOneSource(notes: string[], failure: (error: unknown) => string): Promise<SlimPair[]> {
+  const source = SOURCES[sourceCursor % SOURCES.length];
+  sourceCursor += 1;
+  const found = new Map<string, SlimPair>();
+  try {
+    const payload = await getJson(source.url);
+    if (source.kind === "gecko") absorbGecko(payload, found);
+    else if (source.kind === "pairs") absorb(payload, found, false, MAX_TRACKED);
+    else {
+      const mints = new Set<string>();
+      collectMints(payload, mints);
+      const missing = [...mints].slice(0, MAX_MINTS);
+      if (missing.length > 0) {
+        await pause(500);
+        absorb(await getJson(`${DEX}/tokens/v1/solana/${missing.join(",")}`), found, false, MAX_TRACKED);
+      }
+    }
+  } catch (error) {
+    notes.push(`source ${source.name}: ${failure(error)}`);
+  }
+  return [...found.values()];
+}
+
 export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 6): Promise<{
   pairsSeen: number;
   eligible: number;
@@ -255,28 +296,15 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   notes: string[];
 }> {
   const notes: string[] = [];
-  const mints = new Set<string>();
   const best = new Map<string, SlimPair>();
   const failure = (error: unknown) => (error instanceof Error ? error.message : "erreur");
-  try {
-    collectMints(await getJson(`${DEX}/token-profiles/latest/v1`), mints);
-  } catch (error) {
-    notes.push(`profils: ${failure(error)}`);
-  }
-  const missing = [...mints].slice(0, MAX_MINTS);
-  if (missing.length > 0) {
-    try {
-      absorb(await getJson(`${DEX}/tokens/v1/solana/${missing.join(",")}`), best, false, MAX_TRACKED);
-    } catch (error) {
-      notes.push(`paires: ${failure(error)}`);
-    }
-  }
-  if (best.size === 0) {
-    try {
-      absorbGecko(await getJson(GECKO), best);
-    } catch (error) {
-      notes.push(`gecko: ${failure(error)}`);
-    }
+  const loaded = await loadOneSource(notes, failure);
+  for (const pair of loaded) consider(best, pair, MAX_TRACKED);
+  if (best.size === 0 && pairCache && Date.now() - pairCache.at < CACHE_MS) {
+    for (const pair of pairCache.pairs) consider(best, pair, MAX_TRACKED);
+    notes.push(`cache ${pairCache.pairs.length} paires`);
+  } else if (best.size > 0) {
+    pairCache = { at: Date.now(), pairs: [...best.values()] };
   }
   const pairsSeen = best.size;
   if (pairsSeen === 0) {

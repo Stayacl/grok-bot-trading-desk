@@ -96,6 +96,28 @@ async function getSql(): Promise<Sql> {
   return sqlPromise;
 }
 
+export function startEquityUsd(): number {
+  const raw = Number(process.env.START_EQUITY);
+  if (!Number.isFinite(raw) || raw < 100) return 10_000;
+  return Math.min(1_000_000, raw);
+}
+
+const BOOK_VERSION = 2;
+
+async function applyBankroll(db: Sql): Promise<void> {
+  const amount = startEquityUsd();
+  const bumped = await db.query(
+    `UPDATE bot_state SET cash_usd = $1, book_version = ${BOOK_VERSION} WHERE id = 1 AND book_version < ${BOOK_VERSION} RETURNING id`,
+    [amount],
+  );
+  if ((bumped.rowCount ?? 0) === 0) return;
+  await db.query(
+    `UPDATE settings SET starting_equity_usd = $1, capital_cap_usd = $1, max_open_positions = 4 WHERE id = 1`,
+    [amount],
+  );
+  console.log(`[tick] bankroll reset to ${amount}`);
+}
+
 export async function ensureDb(): Promise<void> {
   if (!ready) {
     ready = (async () => {
@@ -107,6 +129,7 @@ export async function ensureDb(): Promise<void> {
       for (const name of files) {
         await db.exec(readFileSync(join(dir, name), "utf8"));
       }
+      await applyBankroll(db);
     })().catch((error) => {
       ready = null;
       throw error;

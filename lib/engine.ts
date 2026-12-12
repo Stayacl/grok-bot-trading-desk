@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { query, withLock, type Db } from "./db";
-import { describeFees, networkFeeUsd, planEntry, planExit } from "./costs";
+import { describeFees, fitEntrySize, networkFeeUsd, planEntry, planExit } from "./costs";
 import {
   applySell,
   managePosition,
@@ -73,8 +73,8 @@ export async function loadSettings(db: Db = { query }): Promise<Settings> {
     liveEnabled: process.env.TRADING_MODE === "paper" ? false : row.live_enabled === true,
     autoApprove: row.auto_approve === true,
     capitalCapUsd: n(row.capital_cap_usd),
-    startingEquityUsd: n(row.starting_equity_usd) || 30,
-    maxOpenPositions: n(row.max_open_positions) || 1,
+    startingEquityUsd: n(row.starting_equity_usd) || 10_000,
+    maxOpenPositions: n(row.max_open_positions) || 4,
     killed: row.killed === true,
     defaultSwapFeePct: row.default_swap_fee_pct == null ? 0.005 : n(row.default_swap_fee_pct),
     baseFeeLamports: row.base_fee_lamports == null ? 5_000 : n(row.base_fee_lamports),
@@ -282,55 +282,119 @@ async function manageOpen(db: Db, settings: Settings, now: number) {
   await db.query(`UPDATE bot_state SET last_price_at = now() WHERE id = 1`);
 }
 
+async function skip(db: Db, symbol: string, reason: string, size?: number) {
+  const message = `skip ${symbol}: ${reason}`;
+  console.log(`[tick] ${message}`);
+  await log(db, "SKIP", message, { symbol, size });
+}
+
+function skipReason(reason: string): string {
+  if (reason.includes("impact")) return "impact too high";
+  const cost = reason.match(/aller-retour\s+([0-9.]+)%\s*>\s*([0-9.]+)%/);
+  if (cost) return `cost ${cost[1]}% > ${cost[2]}%`;
+  return reason;
+}
+
 async function maybeEnter(db: Db, settings: Settings) {
   const rows = await openPositions(db);
   const openCount = rows.length;
-  if (openCount >= settings.maxOpenPositions) return;
+  const slots = settings.maxOpenPositions - openCount;
+  if (slots <= 0) {
+    await skip(db, rows[0]?.symbol ?? "BOOK", "already in position");
+    return;
+  }
   const candidate = await db.query(
     `SELECT * FROM candidates
      WHERE verdict = 'VALIDÉ' AND price_usd > 0
        AND updated_at > now() - interval '20 minutes'
-       AND mint NOT IN (SELECT mint FROM positions WHERE status = 'open')
-       AND mint NOT IN (SELECT mint FROM trades WHERE side = 'BUY' AND at > now() - interval '30 minutes')
-       AND mint NOT IN (SELECT mint FROM pending_orders WHERE status = 'pending')
      ORDER BY change_h1 DESC NULLS LAST, liquidity_usd DESC NULLS LAST
-     LIMIT 1`,
+     LIMIT 12`,
   );
-  const pick = candidate.rows[0] as QueryResultRow | undefined;
-  if (!pick) {
+  const picks = candidate.rows as QueryResultRow[];
+  if (picks.length === 0) {
     await log(db, "SKIP", "aucun jeton VALIDÉ à prendre");
     return;
   }
-  const { equity, cash } = await paperEquity(db);
-  const solPrice = (await fetchSolPrice()) ?? 0;
-  const network = networkFeeUsd(solPrice, settings.baseFeeLamports, settings.priorityFeeLamports);
-  const budget = settings.liveEnabled ? cash : Math.max(0, cash - network);
-  const size = positionSizeUsd(equity, budget, settings);
-  const price = n(pick.price_usd);
-  const symbol = String(pick.symbol);
-  const mint = String(pick.mint);
-  const liquidity = n(pick.liquidity_usd);
-  if (!(size > 0) || !(price > 0)) {
-    await log(db, "SKIP", "taille ou prix insuffisant", { symbol });
-    return;
-  }
-  const preview = await previewBuyQuote(mint, size);
-  const swapFee = preview?.swapFeePct ?? (pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct));
-  const plan = planEntry({
-    mid: price,
-    notionalUsd: size,
-    liquidityUsd: liquidity,
-    swapFeePct: swapFee,
-    platformFeePct: settings.platformFeePct,
-    networkFeeUsd: network,
-    impactPct: preview?.impactPct ?? null,
-    slippageCap: settings.slippageBps / 10_000,
-    maxRoundTripPct: settings.maxRoundTripPct,
-  });
-  if (!plan.ok) {
-    await log(db, "SKIP", plan.reason, { symbol, size });
-    return;
-  }
+  const openMints = new Set(rows.map((row) => row.mint));
+  const recent = await db.query(
+    `SELECT mint FROM trades WHERE side = 'BUY' AND at > now() - interval '30 minutes'`,
+  );
+  const cooldown = new Set(recent.rows.map((row) => String(row.mint)));
+  const pending = await db.query(`SELECT mint FROM pending_orders WHERE status = 'pending'`);
+  const waiting = new Set(pending.rows.map((row) => String(row.mint)));
+  let opened = 0;
+  for (const pick of picks) {
+    const symbol = String(pick.symbol);
+    const mint = String(pick.mint);
+    if (openMints.has(mint)) {
+      await skip(db, symbol, "already in position");
+      continue;
+    }
+    if (cooldown.has(mint) || waiting.has(mint)) {
+      await skip(db, symbol, "cooldown");
+      continue;
+    }
+    if (!(n(pick.change_h1) > 0)) {
+      await skip(db, symbol, "no momentum signal");
+      continue;
+    }
+    if (opened >= slots) {
+      await skip(db, symbol, "already in position");
+      continue;
+    }
+    const { equity, cash } = await paperEquity(db);
+    const solPrice = (await fetchSolPrice()) ?? 0;
+    const network = networkFeeUsd(solPrice, settings.baseFeeLamports, settings.priorityFeeLamports);
+    const budget = settings.liveEnabled ? cash : Math.max(0, cash - network);
+    const desired = positionSizeUsd(equity, budget, settings);
+    const price = n(pick.price_usd);
+    const liquidity = n(pick.liquidity_usd);
+    if (!(desired > 0) || !(price > 0)) {
+      await skip(db, symbol, "taille ou prix insuffisant");
+      continue;
+    }
+    const swapFeeGuess = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
+    const fitted = fitEntrySize({
+      desiredUsd: desired,
+      mid: price,
+      liquidityUsd: liquidity,
+      swapFeePct: swapFeeGuess,
+      platformFeePct: settings.platformFeePct,
+      networkFeeUsd: network,
+      slippageCap: settings.slippageBps / 10_000,
+      maxRoundTripPct: settings.maxRoundTripPct,
+    });
+    if (!(fitted > 0)) {
+      const probe = planEntry({
+        mid: price,
+        notionalUsd: Math.min(desired, liquidity > 0 ? liquidity * 0.02 : desired),
+        liquidityUsd: liquidity,
+        swapFeePct: swapFeeGuess,
+        platformFeePct: settings.platformFeePct,
+        networkFeeUsd: network,
+        slippageCap: settings.slippageBps / 10_000,
+        maxRoundTripPct: settings.maxRoundTripPct,
+      });
+      await skip(db, symbol, probe.ok ? "impact too high" : skipReason(probe.reason), desired);
+      continue;
+    }
+    const preview = await previewBuyQuote(mint, fitted);
+    const swapFee = preview?.swapFeePct ?? swapFeeGuess;
+    const plan = planEntry({
+      mid: price,
+      notionalUsd: fitted,
+      liquidityUsd: liquidity,
+      swapFeePct: swapFee,
+      platformFeePct: settings.platformFeePct,
+      networkFeeUsd: network,
+      impactPct: preview?.impactPct ?? null,
+      slippageCap: settings.slippageBps / 10_000,
+      maxRoundTripPct: settings.maxRoundTripPct,
+    });
+    if (!plan.ok) {
+      await skip(db, symbol, skipReason(plan.reason), fitted);
+      continue;
+    }
   if (settings.liveEnabled) {
     const deployed = await deployedLive(db);
     const blockers = gateFor({
@@ -360,10 +424,11 @@ async function maybeEnter(db: Db, settings: Settings) {
       reason: `${String(pick.verdict_reason ?? "validé")} · ${describeFees(plan.fees)}`,
     });
     if (settings.autoApprove) {
-      const pending = await db.query(`SELECT id FROM pending_orders WHERE mint = $1 AND status = 'pending' AND side = 'BUY' ORDER BY id DESC LIMIT 1`, [mint]);
-      if (pending.rows[0]?.id != null) await decideOrder(db, String(pending.rows[0].id), "approve");
+      const queued = await db.query(`SELECT id FROM pending_orders WHERE mint = $1 AND status = 'pending' AND side = 'BUY' ORDER BY id DESC LIMIT 1`, [mint]);
+      if (queued.rows[0]?.id != null) await decideOrder(db, String(queued.rows[0].id), "approve");
     }
-    return;
+    opened += 1;
+    continue;
   }
   const inserted = await db.query(
     `INSERT INTO positions (
@@ -384,6 +449,9 @@ async function maybeEnter(db: Db, settings: Settings) {
     symbol,
     size: plan.cost,
   });
+    opened += 1;
+    openMints.add(mint);
+  }
 }
 
 export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ scanned: number; eligible: number; notes: string[] }> {

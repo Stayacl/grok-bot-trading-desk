@@ -1,0 +1,1 @@
+ALTER TABLE bot_state ADD COLUMN IF NOT EXISTS book_version integer NOT NULL DEFAULT 0;

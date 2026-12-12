@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
-import { feeFromPair, planEntry, planExit, roundTripCostPct } from "./costs";
+import { feeFromPair, fitEntrySize, planEntry, planExit, roundTripCostPct } from "./costs";
 import {
   classifyRisk,
   filterPair,
@@ -18,6 +18,33 @@ import {
 test("la taille risque 2% et stop 8% sur 30$ vaut 7,50$", () => {
   const size = positionSizeUsd(30, 30, DEFAULT_SETTINGS);
   assert.equal(size, 7.5);
+});
+
+test("une taille de 2 500 $ sur un pool de 80 k$ est réduite pour rester sous le slippage", () => {
+  const size = fitEntrySize({
+    desiredUsd: 2_500,
+    mid: 0.001,
+    liquidityUsd: 80_000,
+    swapFeePct: 0.005,
+    platformFeePct: 0,
+    networkFeeUsd: 0.02,
+    slippageCap: 0.01,
+    maxRoundTripPct: 0.03,
+  });
+  assert.ok(size > 1);
+  assert.ok(size < 2_500);
+  assert.ok(size <= 80_000 * 0.02);
+  const plan = planEntry({
+    mid: 0.001,
+    notionalUsd: size,
+    liquidityUsd: 80_000,
+    swapFeePct: 0.005,
+    platformFeePct: 0,
+    networkFeeUsd: 0.02,
+    slippageCap: 0.01,
+    maxRoundTripPct: 0.03,
+  });
+  assert.equal(plan.ok, true);
 });
 
 test("le risque et la taille ne dépassent pas les plafonds", () => {
