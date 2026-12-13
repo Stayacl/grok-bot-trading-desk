@@ -289,7 +289,7 @@ export default function Desk() {
                 <tr><td>buys at {threshold}+</td><td className="up">yes</td></tr>
                 <tr><td>risk {pct(data?.settings.riskPct ?? 0.01)}% / stop ATR</td><td className="down">on</td></tr>
                 <tr><td>heat 6% · day -3%</td><td>on</td></tr>
-                <tr><td>+1.5R / +2R · cooldown 6h</td><td>{data?.settings.maxOpenPositions ?? 5}</td></tr>
+                <tr><td>+1.5R then break-even</td><td>{data?.settings.maxOpenPositions ?? 5}</td></tr>
               </tbody>
             </table>
           </div>

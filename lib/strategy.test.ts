@@ -40,7 +40,7 @@ test("a -3% day pauses new entries", () => {
 });
 
 test("a loss blocks the same mint for six hours and a second re-entry is refused", () => {
-  const now = Date.now();
+  const now = Date.parse("2026-12-13T15:00:00Z");
   assert.equal(
     reentryBlocked({ mint: "A", sells: [{ mint: "A", pnl: -10, at: now - 3_600_000 }], buys: [], now }),
     "cooldown 6h after loss",
@@ -50,12 +50,37 @@ test("a loss blocks the same mint for six hours and a second re-entry is refused
       mint: "A",
       sells: [],
       buys: [
-        { mint: "A", at: now - 20_000_000 },
-        { mint: "A", at: now - 10_000_000 },
+        { mint: "A", at: Date.parse("2026-12-13T01:00:00Z") },
+        { mint: "A", at: Date.parse("2026-12-13T09:00:00Z") },
       ],
       now,
     }),
     "re-entry already used today",
+  );
+  assert.equal(
+    reentryBlocked({
+      mint: "A",
+      sells: [],
+      buys: [
+        { mint: "A", at: Date.parse("2026-12-12T18:00:00Z") },
+        { mint: "A", at: Date.parse("2026-12-12T22:00:00Z") },
+      ],
+      now,
+    }),
+    null,
+  );
+  assert.equal(
+    reentryBlocked({
+      mint: "A",
+      sells: [],
+      buys: [
+        { mint: "A", at: Date.parse("2026-12-13T08:00:00Z") },
+        { mint: "A", at: Date.parse("2026-12-13T10:00:00Z") },
+      ],
+      now,
+      strategySince: Date.parse("2026-12-13T12:00:00Z"),
+    }),
+    null,
   );
 });
 

@@ -3,7 +3,7 @@
 export type Bar = { t: number; o: number; h: number; l: number; c: number; v: number };
 export type Series = { id: string; liquidity: number; bars: Bar[] };
 
-export type ReplayTrade = { id: string; pnl: number; risk: number; at: number };
+export type ReplayTrade = { id: string; pnl: number; risk: number; at: number; reason: "stop-loss" | "take-profit" | "trailing" | "time" | "break-even" };
 
 const FEE = 0.006;
 
@@ -37,8 +37,11 @@ export function replay(input: {
   from: number;
   to: number;
   mode: "old" | "new";
+  /** When false, positions leave only by stop, partial take-profit, or the trail. */
+  timers?: boolean;
   equity0?: number;
 }): { trades: ReplayTrade[]; equity: number; maxDrawdown: number } {
+  const timers = input.timers ?? true;
   const equity0 = input.equity0 ?? 10_000;
   let cash = equity0;
   let peak = equity0;
@@ -69,14 +72,17 @@ export function replay(input: {
       if (held) {
         held.peak = Math.max(held.peak, event.bar.h);
         const stopPx = held.entry * (1 - held.riskPct);
-        const trail = held.tp > 0 ? held.peak * (1 - held.riskPct) : stopPx;
-        const stop = Math.max(stopPx, trail);
+        const breakEven = held.entry;
+        const floor = held.tp > 0 ? Math.max(stopPx, breakEven) : stopPx;
+        const trail = held.tp > 0 ? Math.max(floor, held.peak * (1 - held.riskPct)) : stopPx;
+        const stop = trail;
         if (event.bar.l <= stop) {
           const exit = Math.min(event.bar.o, stop) * 0.998;
           const part = held.left;
           const result = pnl(held.entry, exit, held.size * part);
+          const reason = held.tp === 0 ? "stop-loss" : stop <= breakEven * 1.002 ? "break-even" : "trailing";
           cash += held.size * part + result;
-          trades.push({ id: event.id, pnl: result, risk: held.riskUsd * part, at: t });
+          trades.push({ id: event.id, pnl: result, risk: held.riskUsd * part, at: t, reason });
           open.delete(event.id);
           if (result < 0) lastLoss.set(event.id, t);
           continue;
@@ -85,17 +91,17 @@ export function replay(input: {
         if (held.tp === 0 && gain >= 1.5 * held.riskPct && input.mode === "new") {
           const result = pnl(held.entry, held.entry * (1 + 1.5 * held.riskPct), held.size * 0.5);
           cash += held.size * 0.5 + result;
-          trades.push({ id: event.id, pnl: result, risk: held.riskUsd * 0.5, at: t });
+          trades.push({ id: event.id, pnl: result, risk: held.riskUsd * 0.5, at: t, reason: "take-profit" });
           held.left = 0.5;
           held.tp = 1;
         }
         const ageMin = (t - held.opened) / 60_000;
         const below = event.bar.c < held.entry;
-        const stale = input.mode === "old" ? ageMin >= 15 && event.bar.c < held.entry * 1.02 : ageMin >= 45 && below;
+        const stale = timers && (input.mode === "old" ? ageMin >= 15 && event.bar.c < held.entry * 1.02 : ageMin >= 45 && below);
         if (stale) {
           const result = pnl(held.entry, event.bar.c, held.size * held.left);
           cash += held.size * held.left + result;
-          trades.push({ id: event.id, pnl: result, risk: held.riskUsd * held.left, at: t });
+          trades.push({ id: event.id, pnl: result, risk: held.riskUsd * held.left, at: t, reason: "time" });
           open.delete(event.id);
           if (result < 0) lastLoss.set(event.id, t);
         }
@@ -156,7 +162,7 @@ export function replay(input: {
     if (!last) continue;
     const result = pnl(row.entry, last.c, row.size * row.left);
     cash += row.size * row.left + result;
-    trades.push({ id, pnl: result, risk: row.riskUsd * row.left, at: input.to });
+    trades.push({ id, pnl: result, risk: row.riskUsd * row.left, at: input.to, reason: "stop-loss" });
   }
   return { trades, equity: cash, maxDrawdown: maxDd };
 }

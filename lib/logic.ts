@@ -260,10 +260,10 @@ function exitInput(pos: BookPosition, mid: number, tokens: number, cost: number)
   };
 }
 
-/** Stops, trailing and take-profit use net P&L after round-trip costs. Does not mutate the input.
- *  Initial risk R is the entry-to-stop distance. Partials fire at +1.5R and +2R. A time stop
- *  only fires when the trade is still below entry. */
+/** Stops and the +1.5R partial use net P&L after round-trip costs. Does not mutate the input.
+ *  There is no clock exit. After the partial fills, the stop on the remainder is at least break-even. */
 export function managePosition(pos: BookPosition, price: number, now: number, settings: Settings): ExitAction {
+  void now;
   const next: BookPosition = { ...pos, mark: price, peak: Math.max(pos.peak, price) };
   if (!(price > 0) || !(next.tokenAmount > 0) || !(next.costLeft > 0)) return { kind: "hold", position: next };
 
@@ -272,9 +272,14 @@ export function managePosition(pos: BookPosition, price: number, now: number, se
   const riskPct = entry > anchor && anchor > 0 ? Math.min(0.25, Math.max(0.03, (entry - anchor) / entry)) : settings.stopLossPct;
   const full = planExit(exitInput(next, price, next.tokenAmount, next.costLeft));
   const atPeak = planExit(exitInput(next, next.peak, next.tokenAmount, next.costLeft));
+  const breakEven = priceForNet(exitInput(next, 0, next.tokenAmount, next.costLeft), 0);
+  if (next.tpDone >= 1 && breakEven > next.stopPrice) next.stopPrice = breakEven;
   const trailed = priceForNet(exitInput(next, 0, next.tokenAmount, next.costLeft), Math.max(0, atPeak.pnlPct - riskPct));
   if (atPeak.pnlPct >= 1.5 * riskPct && trailed > next.stopPrice) next.stopPrice = trailed;
 
+  if (next.tpDone >= 1 && full.pnlPct <= 0) {
+    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "stop-loss", fractionLabel: "100%" };
+  }
   if (full.pnlPct <= -riskPct) {
     return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "stop-loss", fractionLabel: "100%" };
   }
@@ -282,21 +287,15 @@ export function managePosition(pos: BookPosition, price: number, now: number, se
     return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "trailing stop", fractionLabel: "100%" };
   }
 
-  const ageSec = (now - next.openedAtMs) / 1000;
-  if (ageSec >= settings.timeStopSec && full.pnlPct < 0) {
-    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "no progress", fractionLabel: "100%" };
-  }
-
-  const rung = next.tpDone === 0 ? 1.5 * riskPct : next.tpDone === 1 ? 2 * riskPct : null;
-  if (rung != null && full.pnlPct >= rung) {
-    const frac = 0.5;
-    const sellTokens = Math.min(next.tokenAmount, next.initialTokens * frac);
+  if (next.tpDone === 0 && full.pnlPct >= 1.5 * riskPct) {
+    if (breakEven > next.stopPrice) next.stopPrice = breakEven;
+    const sellTokens = Math.min(next.tokenAmount, next.initialTokens * 0.5);
     if (sellTokens > 0 && sellTokens < next.tokenAmount * 0.98) {
       return {
         kind: "sell",
         position: next,
         tokens: sellTokens,
-        reason: `take-profit +${next.tpDone === 0 ? "1.5" : "2"}R`,
+        reason: "take-profit +1.5R",
         fractionLabel: "50%",
       };
     }

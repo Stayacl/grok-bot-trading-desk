@@ -33,7 +33,7 @@ export type ScannedPair = {
 const RESPONSE_CAP = 800_000;
 const MAX_MINTS = 16;
 const MAX_TRACKED = 36;
-const CACHE_MS = 5 * 60_000;
+const CACHE_MS = 20 * 60_000;
 const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&include=base_token";
 
 type Source = { name: string; url: string; kind: "mints" | "pairs" | "gecko" };
@@ -44,6 +44,7 @@ const SOURCES: Source[] = [
   { name: "boosts top", url: `${DEX}/token-boosts/top/v1`, kind: "mints" },
   { name: "recherche", url: `${DEX}/latest/dex/search?q=solana`, kind: "pairs" },
   { name: "gecko trending", url: GECKO, kind: "gecko" },
+  { name: "gecko trending 2", url: "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2&include=base_token", kind: "gecko" },
   { name: "gecko new", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1&include=base_token", kind: "gecko" },
   { name: "gecko new 2", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=2&include=base_token", kind: "gecko" },
   { name: "gecko new 3", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=3&include=base_token", kind: "gecko" },
@@ -303,26 +304,32 @@ function pairsFrom(payload: unknown): RawPair[] {
 }
 
 async function loadOneSource(notes: string[], failure: (error: unknown) => string): Promise<SlimPair[]> {
-  const source = SOURCES[sourceCursor % SOURCES.length];
-  sourceCursor += 1;
-  const found = new Map<string, SlimPair>();
-  try {
-    const payload = await getJson(source.url);
-    if (source.kind === "gecko") absorbGecko(payload, found);
-    else if (source.kind === "pairs") absorb(payload, found, false, MAX_TRACKED);
-    else {
-      const mints = new Set<string>();
-      collectMints(payload, mints);
-      const missing = [...mints].slice(0, MAX_MINTS);
-      if (missing.length > 0) {
-        await pause(500);
-        absorb(await getJson(`${DEX}/tokens/v1/solana/${missing.join(",")}`), found, false, MAX_TRACKED);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const source = SOURCES[sourceCursor % SOURCES.length];
+    sourceCursor += 1;
+    const found = new Map<string, SlimPair>();
+    try {
+      const payload = await getJson(source.url);
+      if (source.kind === "gecko") absorbGecko(payload, found);
+      else if (source.kind === "pairs") absorb(payload, found, false, MAX_TRACKED);
+      else {
+        const mints = new Set<string>();
+        collectMints(payload, mints);
+        const missing = [...mints].slice(0, MAX_MINTS);
+        if (missing.length > 0) {
+          await pause(500);
+          absorb(await getJson(`${DEX}/tokens/v1/solana/${missing.join(",")}`), found, false, MAX_TRACKED);
+        }
       }
+      if (found.size > 0) return [...found.values()];
+      notes.push(`source ${source.name}: vide`);
+    } catch (error) {
+      const message = failure(error);
+      notes.push(`source ${source.name}: ${message}`);
+      if (!message.includes("limite de débit")) return [];
     }
-  } catch (error) {
-    notes.push(`source ${source.name}: ${failure(error)}`);
   }
-  return [...found.values()];
+  return [];
 }
 
 export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 8): Promise<{
@@ -338,14 +345,20 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   const best = new Map<string, SlimPair>();
   const failure = (error: unknown) => (error instanceof Error ? error.message : "erreur");
   const loaded = await loadOneSource(notes, failure);
-  for (const pair of loaded) consider(best, pair, MAX_TRACKED);
-  if (best.size === 0 && pairCache && Date.now() - pairCache.at < CACHE_MS) {
-    for (const pair of pairCache.pairs) consider(best, pair, MAX_TRACKED);
-    notes.push(`cache ${pairCache.pairs.length} paires`);
-  } else if (best.size > 0) {
+  const merged = new Map<string, SlimPair>();
+  if (pairCache && Date.now() - pairCache.at < CACHE_MS) {
+    for (const pair of pairCache.pairs) merged.set(pair.mint, pair);
+  }
+  for (const pair of loaded) merged.set(pair.mint, pair);
+  const ranked = [...merged.values()].sort((a, b) => b.liquidityUsd - a.liquidityUsd).slice(0, 48);
+  if (ranked.length > 0) {
     const at = Date.now();
-    pairCache = { at, pairs: [...best.values()] };
-    for (const pair of pairCache.pairs) rememberMark(pair.mint, Number(pair.priceUsd), pair.pairAddress, at);
+    pairCache = { at, pairs: ranked };
+    for (const pair of ranked) {
+      consider(best, pair, MAX_TRACKED);
+      rememberMark(pair.mint, Number(pair.priceUsd), pair.pairAddress, at);
+    }
+    if (loaded.length === 0) notes.push(`cache ${ranked.length} paires`);
   }
   const pairsSeen = best.size;
   if (pairsSeen === 0) {
@@ -631,23 +644,30 @@ export async function fetchPrices(mints: string[]): Promise<Map<string, { price:
   return out;
 }
 
-export async function readRegime(): Promise<"RISK-ON" | "RISK-OFF"> {
+export async function readRegime(previous?: "RISK-ON" | "RISK-OFF" | null): Promise<"RISK-ON" | "RISK-OFF"> {
   try {
     const payload = await getJson(`${DEX}/tokens/v1/solana/${SOL_FOR_PRICE}`);
     const rows = Array.isArray(payload) ? payload : [];
+    let bestLiq = -1;
     let h1: number | null = null;
     let h6: number | null = null;
     for (const row of rows) {
-      const change = (row as { priceChange?: { h1?: number; h6?: number } }).priceChange;
-      if (!change) continue;
-      if (typeof change.h1 === "number") h1 = change.h1;
-      if (typeof change.h6 === "number") h6 = change.h6;
+      const rec = row as { liquidity?: { usd?: number }; priceChange?: { h1?: number; h6?: number } };
+      const liq = Number(rec.liquidity?.usd ?? 0);
+      if (!rec.priceChange || liq < bestLiq) continue;
+      bestLiq = liq;
+      h1 = typeof rec.priceChange.h1 === "number" ? rec.priceChange.h1 : null;
+      h6 = typeof rec.priceChange.h6 === "number" ? rec.priceChange.h6 : null;
     }
-    if (h1 == null && h6 == null) return "RISK-OFF";
-    if ((h1 ?? -99) > 0 || ((h6 ?? -99) > 0 && (h1 ?? 0) > -1)) return "RISK-ON";
-    return "RISK-OFF";
+    if (h1 == null && h6 == null) return previous === "RISK-ON" ? "RISK-ON" : "RISK-OFF";
+    // Dead band around zero so a 0.1% SOL wiggle does not flip the book every scan.
+    if (h1 != null && h1 >= 0.4) return "RISK-ON";
+    if (h1 != null && h1 <= -0.8) return "RISK-OFF";
+    if ((h6 ?? -99) >= 1 && (h1 ?? 0) > -0.4) return "RISK-ON";
+    if (previous === "RISK-ON" || previous === "RISK-OFF") return previous;
+    return (h1 ?? -99) > 0 ? "RISK-ON" : "RISK-OFF";
   } catch {
-    return "RISK-OFF";
+    return previous === "RISK-ON" ? "RISK-ON" : "RISK-OFF";
   }
 }
 

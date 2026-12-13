@@ -11,7 +11,7 @@ import {
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
 import { fetchAtrPct, fetchSolPrice, quoteHeld, readRegime, scanMarket } from "./scanner";
-import { cappedRiskPct, costGate, dailyLossHit, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
+import { cappedRiskPct, costGate, dailyLossHit, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -318,7 +318,10 @@ async function maybeEnter(db: Db, settings: Settings) {
     await log(db, "SKIP", `held: ${names.join(", ") || "BOOK"}`);
     return;
   }
-  const regime = await readRegime();
+  const state = await db.query(`SELECT regime, strategy_since FROM bot_state WHERE id = 1`);
+  const previous = state.rows[0]?.regime === "RISK-ON" || state.rows[0]?.regime === "RISK-OFF" ? state.rows[0].regime : null;
+  const regime = await readRegime(previous);
+  const strategySince = state.rows[0]?.strategy_since ? new Date(String(state.rows[0].strategy_since)).getTime() : null;
   await db.query(`UPDATE bot_state SET regime = $1 WHERE id = 1`, [regime]);
   if (regime !== "RISK-ON") {
     await log(db, "SKIP", "régime RISK-OFF");
@@ -368,7 +371,7 @@ async function maybeEnter(db: Db, settings: Settings) {
       await skip(db, symbol, "ordre en attente");
       continue;
     }
-    const again = reentryBlocked({ mint, sells, buys, now: Date.now() });
+    const again = reentryBlocked({ mint, sells, buys, now: Date.now(), strategySince });
     if (again) {
       openMints.delete(mint);
       await skip(db, symbol, again);
@@ -376,7 +379,7 @@ async function maybeEnter(db: Db, settings: Settings) {
     }
     const move = Math.max(n(pick.change_h1), n(pick.change_m5)) / 100;
     const feePct = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
-    if (!costGate(move, feePct * 2 + settings.slippageBps / 10_000)) {
+    if (!costGate(move, expectedRoundTripPct(feePct))) {
       openMints.delete(mint);
       await skip(db, symbol, "move does not cover 3x costs");
       continue;

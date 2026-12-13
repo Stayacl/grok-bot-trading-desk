@@ -79,8 +79,13 @@ async function main() {
   const cut = stamps[Math.floor(stamps.length * 0.6)] ?? Date.now();
   const from = stamps[0] ?? 0;
   const to = stamps[stamps.length - 1] ?? 0;
-  const report = (mode: "old" | "new", start: number, end: number) => {
-    const run = replay({ pools: series, sol, from: start, to: end, mode });
+  const reasons = (trades: { reason: string }[]) => {
+    const counts: Record<string, number> = {};
+    for (const trade of trades) counts[trade.reason] = (counts[trade.reason] ?? 0) + 1;
+    return counts;
+  };
+  const report = (label: string, start: number, end: number, timers: boolean) => {
+    const run = replay({ pools: series, sol, from: start, to: end, mode: "new", timers });
     const stats = summarizePerformance({
       sells: run.trades.map((trade) => ({ pnl: trade.pnl, risk: Math.max(0.01, trade.risk), at: trade.at })),
       equity: [{ equity: 10_000 }, { equity: run.equity }],
@@ -88,7 +93,7 @@ async function main() {
       now: end,
     });
     return {
-      mode,
+      label,
       pools: series.length,
       trades: stats.trades,
       winRate: stats.winRate,
@@ -101,6 +106,7 @@ async function main() {
       maxDrawdown: run.maxDrawdown,
       returnPct: (run.equity / 10_000 - 1) * 100,
       equity: run.equity,
+      exits: reasons(run.trades),
     };
   };
   const table = {
@@ -108,9 +114,15 @@ async function main() {
     from,
     cut,
     to,
-    train: { old: report("old", from, cut), new: report("new", from, cut) },
-    test: { old: report("old", cut, to), new: report("new", cut, to) },
-    note: "Same pools and fee model (0.6% per side). Parameters were fixed before the run; the test window is the last 40% of bars. Rug checks are not in the candles, so both sides are optimistic on safety and the comparison is about timing, costs, and payoff.",
+    train: {
+      current: report("current (45m no-progress)", from, cut, true),
+      noTimer: report("no timer + break-even", from, cut, false),
+    },
+    test: {
+      current: report("current (45m no-progress)", cut, to, true),
+      noTimer: report("no timer + break-even", cut, to, false),
+    },
+    note: "Same pools, fee model (0.6% per side), and entry rules. Current still force-closes a trade that is below entry after 45 minutes. The other never closes on a clock: stop, +1.5R partial, then break-even or the trail. Parameters were not refit. Rug checks are not in the candles.",
   };
   writeFileSync("/tmp/backtest-report.json", JSON.stringify(table, null, 2));
   console.log(JSON.stringify(table, null, 2));

@@ -15,7 +15,6 @@ type Settings = {
   takeProfitFractions: number[];
   trailingActivatePct: number;
   trailingDistancePct: number;
-  timeStopSec: number;
   slippageBps: number;
   liveEnabled: boolean;
   autoApprove: boolean;
@@ -54,7 +53,6 @@ export default function SettingsPanel({
     takeProfitLadder: settings.takeProfitLadder.map((n) => Math.round(n * 100)).join(", "),
     trailingActivatePct: String(Math.round(settings.trailingActivatePct * 1000) / 10),
     trailingDistancePct: String(Math.round(settings.trailingDistancePct * 1000) / 10),
-    timeStopMin: String(Math.round(settings.timeStopSec / 60)),
     slippageBps: String(settings.slippageBps),
     defaultSwapFeePct: String(Math.round(settings.defaultSwapFeePct * 1000) / 10),
     baseFeeLamports: String(settings.baseFeeLamports),
@@ -88,7 +86,6 @@ export default function SettingsPanel({
       takeProfitLadder: ladder,
       trailingActivatePct: Number(form.trailingActivatePct) / 100,
       trailingDistancePct: Number(form.trailingDistancePct) / 100,
-      timeStopSec: Number(form.timeStopMin) * 60,
       slippageBps: Number(form.slippageBps),
       defaultSwapFeePct: Number(form.defaultSwapFeePct) / 100,
       baseFeeLamports: Number(form.baseFeeLamports),
@@ -133,7 +130,6 @@ export default function SettingsPanel({
         <label className="field">Paliers de take-profit (%)<input value={form.takeProfitLadder} onChange={(e) => set("takeProfitLadder", e.target.value)} /></label>
         <label className="field">Trailing : activation (%)<input value={form.trailingActivatePct} onChange={(e) => set("trailingActivatePct", e.target.value)} /></label>
         <label className="field">Trailing : distance (%)<input value={form.trailingDistancePct} onChange={(e) => set("trailingDistancePct", e.target.value)} /></label>
-        <label className="field">Time stop (minutes)<input value={form.timeStopMin} onChange={(e) => set("timeStopMin", e.target.value)} /></label>
         <label className="field">Slippage max (bps, plafond 300)<input value={form.slippageBps} onChange={(e) => set("slippageBps", e.target.value)} /></label>
         <label className="field">Frais de pool par défaut (%)<input value={form.defaultSwapFeePct} onChange={(e) => set("defaultSwapFeePct", e.target.value)} /></label>
         <label className="field">Frais réseau de base (lamports)<input value={form.baseFeeLamports} onChange={(e) => set("baseFeeLamports", e.target.value)} /></label>

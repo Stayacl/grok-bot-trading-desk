@@ -88,6 +88,12 @@ test("RugCheck : seul un jeton propre est VALIDÉ", () => {
   assert.equal(lp.verdict, "PRUDENCE");
 });
 
+test("un trade sous l'entrée mais au-dessus du stop n'est pas fermé par l'horloge", () => {
+  const pos = book(1);
+  const held = managePosition(pos, 0.95, pos.openedAtMs + 3 * 3_600_000, DEFAULT_SETTINGS);
+  assert.equal(held.kind, "hold");
+});
+
 test("stop-loss puis take-profit", () => {
   const pos = book(1);
   const stopped = managePosition(pos, 0.9, pos.openedAtMs + 60_000, DEFAULT_SETTINGS);

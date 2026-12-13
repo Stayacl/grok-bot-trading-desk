@@ -95,13 +95,24 @@ export function reentryBlocked(input: {
   sells: { mint: string; pnl: number; at: number }[];
   buys: { mint: string; at: number }[];
   now: number;
+  /** Buys before this stamp belong to the previous rule set and do not count. */
+  strategySince?: number | null;
 }): string | null {
   const recentLoss = input.sells.find((row) => row.mint === input.mint && row.pnl < 0 && input.now - row.at < LOSS_COOLDOWN_MS);
   if (recentLoss) return "cooldown 6h after loss";
-  const dayAgo = input.now - 86_400_000;
-  const buys = input.buys.filter((row) => row.mint === input.mint && row.at >= dayAgo).length;
-  if (buys >= MAX_BUYS_PER_DAY) return "re-entry already used today";
+  const day = new Date(input.now).toISOString().slice(0, 10);
+  const buysToday = input.buys.filter((row) => {
+    if (row.mint !== input.mint) return false;
+    if (input.strategySince != null && row.at < input.strategySince) return false;
+    return new Date(row.at).toISOString().slice(0, 10) === day;
+  }).length;
+  if (buysToday >= MAX_BUYS_PER_DAY) return "re-entry already used today";
   return null;
+}
+
+/** Expected cost of a round trip. The slippage cap is a reject limit, not a fee that is always paid. */
+export function expectedRoundTripPct(swapFeePct: number): number {
+  return Math.max(0, swapFeePct) * 2 + 0.002;
 }
 
 export type Perf = {
