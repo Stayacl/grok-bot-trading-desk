@@ -280,14 +280,21 @@ function exitInput(pos: BookPosition, mid: number, tokens: number, cost: number)
   };
 }
 
-/** Stops and the +1.5R partial use net P&L after round-trip costs. Does not mutate the input.
- *  There is no clock exit. After the partial fills, the stop on the remainder is at least break-even. */
+/** A stop or trail that the quote has gapped through fills at the stop, not at the print. */
+export function exitMidFor(reason: string, quote: number, stop: number): number {
+  const protective = reason === "stop-loss" || reason === "trailing stop";
+  if (protective && stop > 0 && quote > 0 && quote < stop) return stop;
+  return quote;
+}
+
+/** The stop is a price. +1.5R still requires the net profit after costs. No clock exit.
+ *  After the partial fills, the stop on the remainder is at least break-even. */
 export function managePosition(pos: BookPosition, price: number, now: number, settings: Settings): ExitAction {
   void now;
   const next: BookPosition = { ...pos, mark: price, peak: Math.max(pos.peak, price) };
   if (!(price > 0) || !(next.tokenAmount > 0) || !(next.costLeft > 0)) return { kind: "hold", position: next };
 
-  const entry = next.entryMid > 0 ? next.entryMid : next.entry;
+  const entry = next.entry > 0 ? next.entry : next.entryMid;
   const anchor = next.initialStop && next.initialStop > 0 && next.initialStop < entry ? next.initialStop : next.stopPrice;
   const riskPct = entry > anchor && anchor > 0 ? Math.min(0.25, Math.max(0.03, (entry - anchor) / entry)) : settings.stopLossPct;
   const full = planExit(exitInput(next, price, next.tokenAmount, next.costLeft));
@@ -296,16 +303,6 @@ export function managePosition(pos: BookPosition, price: number, now: number, se
   if (next.tpDone >= 1 && breakEven > next.stopPrice) next.stopPrice = breakEven;
   const trailed = priceForNet(exitInput(next, 0, next.tokenAmount, next.costLeft), Math.max(0, atPeak.pnlPct - riskPct));
   if (atPeak.pnlPct >= 1.5 * riskPct && trailed > next.stopPrice) next.stopPrice = trailed;
-
-  if (next.tpDone >= 1 && full.pnlPct <= 0) {
-    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "stop-loss", fractionLabel: "100%" };
-  }
-  if (full.pnlPct <= -riskPct) {
-    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "stop-loss", fractionLabel: "100%" };
-  }
-  if (atPeak.pnlPct >= 1.5 * riskPct && full.pnlPct <= atPeak.pnlPct - riskPct) {
-    return { kind: "sell", position: next, tokens: next.tokenAmount, reason: "trailing stop", fractionLabel: "100%" };
-  }
 
   if (next.tpDone === 0 && full.pnlPct >= 1.5 * riskPct) {
     if (breakEven > next.stopPrice) next.stopPrice = breakEven;
@@ -319,6 +316,17 @@ export function managePosition(pos: BookPosition, price: number, now: number, se
         fractionLabel: "50%",
       };
     }
+  }
+
+  if (next.stopPrice > 0 && price <= next.stopPrice) {
+    const raised = next.initialStop != null && next.stopPrice > next.initialStop * 1.001 && next.tpDone === 0;
+    return {
+      kind: "sell",
+      position: next,
+      tokens: next.tokenAmount,
+      reason: raised ? "trailing stop" : "stop-loss",
+      fractionLabel: "100%",
+    };
   }
 
   return { kind: "hold", position: next };

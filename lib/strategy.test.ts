@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { notionalForRisk, planEntry, planExit } from "./costs";
 import {
   atrPercent,
   cappedRiskPct,
@@ -25,6 +26,49 @@ test("SOL above the short window is risk-on, a down hour is risk-off", () => {
   assert.equal(regimeFromChanges(1.2, -2), "RISK-ON");
   assert.equal(regimeFromChanges(-2, -1), "RISK-OFF");
   assert.equal(regimeFromChanges(null, null), "RISK-OFF");
+});
+
+test("a stop-out including both-way fees stays inside the risk budget", () => {
+  const sized = notionalForRisk({
+    riskUsd: 12.43,
+    maxNotional: 500,
+    mid: 0.001049,
+    stopPct: 0.18,
+    liquidityUsd: 70_000,
+    swapFeePct: 0.005,
+    platformFeePct: 0,
+    networkFeeUsd: 0,
+    impactPct: 0.0093,
+    slippageCap: 0.05,
+    maxRoundTripPct: 0.08,
+  });
+  assert.ok(sized.notional > 0);
+  assert.ok(sized.notional < 12.43 / 0.18);
+  assert.ok(sized.stopPct >= 2 * 0.028);
+  assert.ok(sized.lossUsd <= 12.43 + 0.01);
+  const entry = planEntry({
+    mid: 0.001049,
+    notionalUsd: sized.notional,
+    liquidityUsd: 70_000,
+    swapFeePct: 0.005,
+    platformFeePct: 0,
+    networkFeeUsd: 0,
+    impactPct: 0.0093,
+    slippageCap: 0.05,
+    maxRoundTripPct: 0.08,
+  });
+  assert.equal(entry.ok, true);
+  if (!entry.ok) return;
+  const exit = planExit({
+    mid: entry.fill * (1 - sized.stopPct),
+    tokens: entry.tokens,
+    cost: entry.cost,
+    liquidityUsd: 70_000,
+    swapFeePct: 0.005,
+    platformFeePct: 0,
+    networkFeeUsd: 0,
+  });
+  assert.ok(-exit.pnl <= 12.43 + 0.01);
 });
 
 test("1% risk and a 6% stop sizes to about 16.7% of equity, then the 5% cap", () => {

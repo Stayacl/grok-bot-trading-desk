@@ -1,8 +1,9 @@
 import type { QueryResultRow } from "pg";
 import { query, withLock, type Db } from "./db";
-import { describeFees, fitEntrySize, networkFeeUsd, planEntry, planExit } from "./costs";
+import { describeFees, networkFeeUsd, notionalForRisk, planEntry, planExit } from "./costs";
 import {
   applySell,
+  exitMidFor,
   managePosition,
   redact,
   type BookPosition,
@@ -280,13 +281,15 @@ async function manageOpen(db: Db, settings: Settings, now: number) {
       await persistPosition(db, row, action.position, "open");
       continue;
     }
-    const sold = applySell(action.position, action.tokens, quote.price);
+    const exitMid = exitMidFor(action.reason, quote.price, action.position.stopPrice);
+    const sold = applySell(action.position, action.tokens, exitMid);
     if (action.reason.startsWith("take-profit")) sold.position.tpDone += 1;
     const closed = sold.position.tokenAmount <= sold.position.initialTokens * 0.001;
     await db.query(`UPDATE bot_state SET cash_usd = cash_usd + $1 WHERE id = 1`, [sold.proceeds]);
     await persistPosition(db, row, sold.position, closed ? "closed" : "open", closed ? action.reason : undefined);
-    await recordTrade(db, row, "SELL", sold.fill, sold.costSold, sold.pnl, action.reason, sold.fees.feeUsd, quote.price);
-    await log(db, "SELL", `${action.reason} · ${action.fractionLabel} · ${describeFees(sold.fees)}`, {
+    await recordTrade(db, row, "SELL", sold.fill, sold.costSold, sold.pnl, action.reason, sold.fees.feeUsd, exitMid);
+    const through = exitMid > quote.price ? ` · cote ${quote.price.toPrecision(4)} sous le stop` : "";
+    await log(db, "SELL", `${action.reason} · ${action.fractionLabel} · ${describeFees(sold.fees)}${through}`, {
       symbol: row.symbol,
       size: sold.costSold,
       pnl: sold.pnl,
@@ -421,49 +424,56 @@ async function maybeEnter(db: Db, settings: Settings) {
           avgLoss: Math.abs(losers.reduce((sum, row) => sum + row.pnl, 0) / Math.max(1, losers.length)),
         }
       : null;
-    const desired = riskSizeUsd(equity, budget, stopPct, cappedRiskPct(tier.riskPct, sample), settings.maxPositionPct);
-    const openHeat = heatUsd(rows.map((row) => ({ size: row.cost_left, entry: row.entry_price, stop: row.initial_stop ?? row.stop_price })));
-    if (!heatAllows(equity, openHeat, desired * stopPct)) {
-      openMints.delete(mint);
-      await skip(db, symbol, "portfolio heat");
-      continue;
-    }
     const price = n(pick.price_usd);
     const liquidity = n(pick.liquidity_usd);
-    if (!(desired > 0) || !(price > 0)) {
+    const riskPct = cappedRiskPct(tier.riskPct, sample);
+    const riskUsd = riskPct * equity;
+    const guess = riskSizeUsd(equity, budget, stopPct, riskPct, settings.maxPositionPct);
+    if (!(guess > 0) || !(price > 0)) {
       await skip(db, symbol, "taille ou prix insuffisant");
       continue;
     }
     const swapFeeGuess = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
-    const fitted = fitEntrySize({
-      desiredUsd: desired,
+    const preview = await previewBuyQuote(mint, guess);
+    const swapFee = preview?.swapFeePct ?? swapFeeGuess;
+    const poolCap = liquidity > 0 ? liquidity * 0.02 : budget;
+    const sized = notionalForRisk({
+      riskUsd,
+      maxNotional: Math.min(budget, settings.maxPositionPct * equity, poolCap),
       mid: price,
+      stopPct,
       liquidityUsd: liquidity,
-      swapFeePct: swapFeeGuess,
+      swapFeePct: swapFee,
       platformFeePct: settings.platformFeePct,
       networkFeeUsd: network,
+      impactPct: preview?.impactPct ?? null,
       slippageCap: settings.slippageBps / 10_000,
       maxRoundTripPct: settings.maxRoundTripPct,
     });
-    if (!(fitted > 0)) {
+    if (!(sized.notional > 0)) {
       const probe = planEntry({
         mid: price,
-        notionalUsd: Math.min(desired, liquidity > 0 ? liquidity * 0.02 : desired),
+        notionalUsd: Math.min(guess, poolCap),
         liquidityUsd: liquidity,
-        swapFeePct: swapFeeGuess,
+        swapFeePct: swapFee,
         platformFeePct: settings.platformFeePct,
         networkFeeUsd: network,
+        impactPct: preview?.impactPct ?? null,
         slippageCap: settings.slippageBps / 10_000,
         maxRoundTripPct: settings.maxRoundTripPct,
       });
-      await skip(db, symbol, probe.ok ? "impact too high" : skipReason(probe.reason), desired);
+      await skip(db, symbol, probe.ok ? "impact too high" : skipReason(probe.reason), guess);
       continue;
     }
-    const preview = await previewBuyQuote(mint, fitted);
-    const swapFee = preview?.swapFeePct ?? swapFeeGuess;
+    const openHeat = heatUsd(rows.map((row) => ({ size: row.cost_left, entry: row.entry_price, stop: row.initial_stop ?? row.stop_price })));
+    if (!heatAllows(equity, openHeat, sized.lossUsd)) {
+      openMints.delete(mint);
+      await skip(db, symbol, "portfolio heat");
+      continue;
+    }
     const plan = planEntry({
       mid: price,
-      notionalUsd: fitted,
+      notionalUsd: sized.notional,
       liquidityUsd: liquidity,
       swapFeePct: swapFee,
       platformFeePct: settings.platformFeePct,
@@ -474,7 +484,7 @@ async function maybeEnter(db: Db, settings: Settings) {
     });
     if (!plan.ok) {
       openMints.delete(mint);
-      await skip(db, symbol, skipReason(plan.reason), fitted);
+      await skip(db, symbol, skipReason(plan.reason), sized.notional);
       continue;
     }
     const held = await db.query(`SELECT id FROM positions WHERE status = 'open' AND mint = $1 LIMIT 1`, [mint]);
@@ -525,7 +535,7 @@ async function maybeEnter(db: Db, settings: Settings) {
     ) VALUES ('paper',$1,$2,$3,$4,'open',$5,$6,$6,$6,$7,$8,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
     [
       mint, symbol, pick.pair_address ?? null, pick.decimals ?? null, plan.fill, price, plan.notional,
-      plan.tokens, plan.cost, price * (1 - stopPct), price * (1 - stopPct), liquidity, swapFee, settings.platformFeePct,
+      plan.tokens, plan.cost, plan.fill * (1 - sized.stopPct), plan.fill * (1 - sized.stopPct), liquidity, swapFee, settings.platformFeePct,
       network, plan.fees.feeUsd,
     ],
   );
@@ -533,7 +543,7 @@ async function maybeEnter(db: Db, settings: Settings) {
   const id = String(inserted.rows[0].id);
   const tag = tier.probe ? "probe" : "plein";
   await recordTrade(db, { id, mode: "paper", mint, symbol } as PosRow, "BUY", plan.fill, plan.cost, null, `entrée papier · ${tag}`, plan.fees.feeUsd, price);
-  await log(db, "BUY", `papier · ${tag} · fill ${plan.fill.toPrecision(4)} > mid ${price.toPrecision(4)} · ${describeFees(plan.fees)} · ${String(pick.verdict_reason ?? "")}`, {
+  await log(db, "BUY", `papier · ${tag} · fill ${plan.fill.toPrecision(4)} > mid ${price.toPrecision(4)} · stop ${(sized.stopPct * 100).toFixed(1)}% sous le fill · risque $${sized.lossUsd.toFixed(2)} · ${describeFees(plan.fees)} · ${String(pick.verdict_reason ?? "")}`, {
     symbol,
     size: plan.cost,
   });

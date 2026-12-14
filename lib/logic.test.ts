@@ -8,6 +8,7 @@ import {
   filterPair,
   isMajorAsset,
   liveSendBlockers,
+  exitMidFor,
   managePosition,
   positionSizeUsd,
   redact,
@@ -101,6 +102,22 @@ test("RugCheck : seul un jeton propre est VALIDÉ", () => {
   assert.equal(mint.verdict, "BLOQUÉ");
   const lp = classifyRisk({ ...cleanInput(), lpLockedPct: 70 });
   assert.equal(lp.verdict, "PRUDENCE");
+});
+
+test("the entry spread is above a stop measured from the fill", () => {
+  const pos = book(1.009);
+  pos.entryMid = 1;
+  pos.mark = 1;
+  pos.peak = 1;
+  pos.stopPrice = 1.009 * (1 - 0.06);
+  pos.initialStop = pos.stopPrice;
+  pos.swapFeePct = 0.005;
+  pos.costLeft = 100;
+  pos.initialTokens = 100 / 1.009;
+  pos.tokenAmount = pos.initialTokens;
+  const held = managePosition(pos, 1, pos.openedAtMs + 60_000, DEFAULT_SETTINGS);
+  assert.equal(held.kind, "hold");
+  assert.equal(exitMidFor("stop-loss", 0.9, 0.94), 0.94);
 });
 
 test("un trade sous l'entrée mais au-dessus du stop n'est pas fermé par l'horloge", () => {

@@ -146,6 +146,92 @@ export function planEntry(input: {
   };
 }
 
+export type RiskSize = {
+  notional: number;
+  stopPct: number;
+  lossUsd: number;
+};
+
+function lossIfStopped(
+  input: {
+    mid: number;
+    notional: number;
+    stopPct: number;
+    liquidityUsd: number;
+    swapFeePct: number;
+    platformFeePct: number;
+    networkFeeUsd: number;
+    impactPct?: number | null;
+    slippageCap: number;
+    maxRoundTripPct: number;
+  },
+): { loss: number; roundTripPct: number } | null {
+  const entry = planEntry({
+    mid: input.mid,
+    notionalUsd: input.notional,
+    liquidityUsd: input.liquidityUsd,
+    swapFeePct: input.swapFeePct,
+    platformFeePct: input.platformFeePct,
+    networkFeeUsd: input.networkFeeUsd,
+    impactPct: input.impactPct,
+    slippageCap: input.slippageCap,
+    maxRoundTripPct: input.maxRoundTripPct,
+  });
+  if (!entry.ok) return null;
+  const exit = planExit({
+    mid: entry.fill * (1 - input.stopPct),
+    tokens: entry.tokens,
+    cost: entry.cost,
+    liquidityUsd: input.liquidityUsd,
+    swapFeePct: input.swapFeePct,
+    platformFeePct: input.platformFeePct,
+    networkFeeUsd: input.networkFeeUsd,
+  });
+  return { loss: Math.max(0, -exit.pnl), roundTripPct: entry.roundTripPct };
+}
+
+/** Largest notional whose exit at the stop, after both-way fees and impact, loses at most riskUsd.
+ *  The stop is at least twice the round trip below the fill, so the entry spread is not the stop. */
+export function notionalForRisk(input: {
+  riskUsd: number;
+  maxNotional: number;
+  mid: number;
+  stopPct: number;
+  liquidityUsd: number;
+  swapFeePct: number;
+  platformFeePct: number;
+  networkFeeUsd: number;
+  impactPct?: number | null;
+  slippageCap: number;
+  maxRoundTripPct: number;
+}): RiskSize {
+  const empty = { notional: 0, stopPct: input.stopPct, lossUsd: 0 };
+  if (!(input.riskUsd > 0) || !(input.maxNotional >= 1) || !(input.mid > 0) || !(input.stopPct > 0)) return empty;
+  const probe = Math.min(input.maxNotional, Math.max(1, input.riskUsd / input.stopPct));
+  const probed = lossIfStopped({ ...input, notional: probe, stopPct: input.stopPct });
+  const stopPct = Math.min(0.45, Math.max(input.stopPct, probed ? 2 * probed.roundTripPct : 0));
+  let lo = 1;
+  let hi = input.maxNotional;
+  let best = 0;
+  let lossUsd = 0;
+  for (let i = 0; i < 22; i++) {
+    const notional = (lo + hi) / 2;
+    const lost = lossIfStopped({ ...input, notional, stopPct });
+    if (lost && lost.loss <= input.riskUsd + 1e-6) {
+      best = notional;
+      lossUsd = lost.loss;
+      lo = notional;
+    } else {
+      hi = notional;
+    }
+  }
+  if (best < 1) return { notional: 0, stopPct, lossUsd: 0 };
+  const notional = Math.round(best * 100) / 100;
+  const final = lossIfStopped({ ...input, notional, stopPct });
+  if (!final || final.loss > input.riskUsd + 0.01) return { notional: 0, stopPct, lossUsd: 0 };
+  return { notional, stopPct, lossUsd: final.loss };
+}
+
 /** Largest notional that stays within 2% of pool liquidity and still clears slippage and round-trip caps. */
 export function fitEntrySize(input: {
   desiredUsd: number;
