@@ -45,6 +45,18 @@ export function atrPercent(bars: { h: number; l: number; c: number }[], period =
   return atr / last;
 }
 
+/** Largest recent 5-minute range, or the drop from that window's high to the last close. */
+export function recentWickPct(bars: { h: number; l: number; c: number }[], barsBack = 6): number | null {
+  const recent = bars.slice(-barsBack).filter((bar) => bar.h > 0 && bar.l >= 0 && bar.c > 0);
+  if (recent.length === 0) return null;
+  let worst = 0;
+  for (const bar of recent) worst = Math.max(worst, (bar.h - bar.l) / bar.h);
+  const high = Math.max(...recent.map((bar) => bar.h));
+  const last = recent[recent.length - 1].c;
+  if (high > 0 && last > 0) worst = Math.max(worst, (high - last) / high);
+  return worst;
+}
+
 export function stopPercent(atr: number | null, fallback: number): number {
   const raw = atr != null && atr > 0 ? ATR_MULT * atr : fallback;
   return Math.min(0.18, Math.max(0.03, raw));
@@ -139,10 +151,12 @@ export type Perf = {
   maxDrawdown: number;
   fees: number;
   dailyPnl: number;
+  /** Extra dollars lost because a stop filled through the quote, past the stop price. */
+  gapSlippage: number;
 };
 
 export function summarizePerformance(input: {
-  sells: { pnl: number; risk: number; at: number; fees?: number }[];
+  sells: { pnl: number; risk: number; at: number; fees?: number; gapUsd?: number }[];
   equity: { equity: number }[];
   startEquity: number;
   now: number;
@@ -177,5 +191,6 @@ export function summarizePerformance(input: {
     maxDrawdown: maxDd,
     fees: input.sells.reduce((s, r) => s + (r.fees ?? 0), 0),
     dailyPnl: input.sells.reduce((s, r) => (new Date(r.at).toISOString().slice(0, 10) === day ? s + r.pnl : s), 0),
+    gapSlippage: input.sells.reduce((s, r) => s + (r.gapUsd ?? 0), 0),
   };
 }

@@ -72,6 +72,7 @@ type DeskData = {
     maxDrawdown: number;
     fees: number;
     dailyPnl: number;
+    gapSlippage: number;
   };
   tiers: { probe: { trades: number; expectancyUsd: number; profitFactor: number }; full: { trades: number; expectancyUsd: number; profitFactor: number } };
 };
@@ -213,6 +214,7 @@ export default function Desk() {
         <span>PAYOFF {pf(data?.performance?.payoff ?? 0)}</span>
         <span>DD {(100 * (data?.performance?.maxDrawdown ?? 0)).toFixed(1)}%</span>
         <span>FEES {usd(data?.performance?.fees ?? 0)}</span>
+        <span>GAP {usd(data?.performance?.gapSlippage ?? 0)}</span>
         <span className={(data?.performance?.dailyPnl ?? 0) >= 0 ? "on" : "off"}>DAY {signed(data?.performance?.dailyPnl ?? 0)}</span>
         <span className={data?.regime === "RISK-ON" ? "on" : data?.regime === "RISK-SOFT" ? "soft" : "off"}>{data?.regime ?? "—"}</span>
         <span>PROBE {data?.tiers?.probe.trades ?? 0} · E {signed(data?.tiers?.probe.expectancyUsd ?? 0)} · PF {pf(data?.tiers?.probe.profitFactor ?? 0)}</span>

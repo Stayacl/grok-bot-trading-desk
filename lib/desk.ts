@@ -139,7 +139,7 @@ export function emptyDesk(error: string): DeskPayload {
 function emptyPerf(): Perf {
   return {
     trades: 0, wins: 0, losses: 0, winRate: 0, avgWin: 0, avgLoss: 0, payoff: 0,
-    expectancyUsd: 0, expectancyR: 0, profitFactor: 0, maxDrawdown: 0, fees: 0, dailyPnl: 0,
+    expectancyUsd: 0, expectancyR: 0, profitFactor: 0, maxDrawdown: 0, fees: 0, dailyPnl: 0, gapSlippage: 0,
   };
 }
 
@@ -223,7 +223,7 @@ export async function loadDesk(): Promise<DeskPayload> {
     open: positions.map((item) => ({ cost: item.size, value: item.value })),
   });
   const feeSum = await query(`SELECT COALESCE(SUM(fees_usd), 0) AS v FROM trades`);
-  const sellQ = await query(`SELECT mint, pnl_usd, size_usd, fees_usd, at FROM trades WHERE side = 'SELL' ORDER BY at ASC LIMIT 400`);
+  const sellQ = await query(`SELECT mint, pnl_usd, size_usd, fees_usd, at, reason FROM trades WHERE side = 'SELL' ORDER BY at ASC LIMIT 400`);
   const buyQ = await query(`SELECT mint, at, reason FROM trades WHERE side = 'BUY' ORDER BY at ASC LIMIT 400`);
   const resetAt = row.reset_at ? new Date(String(row.reset_at)).getTime() : 0;
   const buysByMint = new Map<string, { at: number; probe: boolean }[]>();
@@ -245,6 +245,7 @@ export async function loadDesk(): Promise<DeskPayload> {
         risk: Math.max(1, n(item.size_usd) * (settings.stopLossPct || 0.06)),
         at,
         fees: n(item.fees_usd),
+        gapUsd: Number(/gapusd=([0-9.]+)/.exec(String(item.reason ?? ""))?.[1] ?? 0),
         probe,
       };
     })

@@ -280,11 +280,10 @@ function exitInput(pos: BookPosition, mid: number, tokens: number, cost: number)
   };
 }
 
-/** A stop or trail that the quote has gapped through fills at the stop, not at the print. */
-export function exitMidFor(reason: string, quote: number, stop: number): number {
-  const protective = reason === "stop-loss" || reason === "trailing stop";
-  if (protective && stop > 0 && quote > 0 && quote < stop) return stop;
-  return quote;
+/** How far a quote has fallen through the stop. Null when the quote is still at or above it. */
+export function gapThroughStop(stop: number, quote: number): number | null {
+  if (!(stop > 0) || !(quote > 0) || quote >= stop) return null;
+  return (stop - quote) / stop;
 }
 
 /** The stop is a price. +1.5R still requires the net profit after costs. No clock exit.

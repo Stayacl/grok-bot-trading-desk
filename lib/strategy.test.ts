@@ -10,6 +10,7 @@ import {
   heatAllows,
   reentryBlocked,
   regimeFromChanges,
+  recentWickPct,
   riskSizeUsd,
   summarizePerformance,
 } from "./strategy";
@@ -69,6 +70,16 @@ test("a stop-out including both-way fees stays inside the risk budget", () => {
     networkFeeUsd: 0,
   });
   assert.ok(-exit.pnl <= 12.43 + 0.01);
+});
+
+test("a 5-minute wick larger than the stop is the skip signal", () => {
+  const bars = [
+    { h: 1, l: 0.97, c: 0.99 },
+    { h: 1.02, l: 0.7, c: 0.98 },
+  ];
+  const wick = recentWickPct(bars, 6);
+  assert.ok(wick != null && wick > 0.18);
+  assert.ok(recentWickPct([{ h: 1, l: 0.95, c: 0.99 }], 6)! < 0.08);
 });
 
 test("1% risk and a 6% stop sizes to about 16.7% of equity, then the 5% cap", () => {

@@ -578,7 +578,7 @@ export async function quoteHeld(holds: { mint: string; pair: string | null }[]):
   const pairIds = [...byPair.keys()];
   if (pairIds.length > 0) {
     try {
-      const payload = await getJson(`${DEX}/latest/dex/pairs/solana/${pairIds.join(",")}`, 8000, 2);
+      const payload = await getJson(`${DEX}/latest/dex/pairs/solana/${pairIds.join(",")}`, 5000, 1);
       const at = Date.now();
       for (const row of pairsFrom(payload)) {
         const pair = row.pairAddress ?? "";
@@ -751,7 +751,7 @@ export async function readRegime(previous?: string | null): Promise<{ mode: "on"
   }
 }
 
-export async function fetchAtrPct(pair: string): Promise<number | null> {
+async function fetchMinuteBars(pair: string): Promise<{ h: number; l: number; c: number }[] | null> {
   if (!isPubkey(pair)) return null;
   try {
     const payload = (await getJson(
@@ -759,15 +759,28 @@ export async function fetchAtrPct(pair: string): Promise<number | null> {
       6000,
       1,
     )) as { data?: { attributes?: { ohlcv_list?: number[][] } } };
-    const bars = (payload.data?.attributes?.ohlcv_list ?? [])
+    return (payload.data?.attributes?.ohlcv_list ?? [])
       .map((row) => ({ h: row[2], l: row[3], c: row[4] }))
       .filter((row) => row.c > 0)
       .reverse();
-    const { atrPercent } = await import("./strategy");
-    return atrPercent(bars);
   } catch {
     return null;
   }
+}
+
+export async function fetchAtrPct(pair: string): Promise<number | null> {
+  const bars = await fetchMinuteBars(pair);
+  if (!bars) return null;
+  const { atrPercent } = await import("./strategy");
+  return atrPercent(bars);
+}
+
+/** ATR and the worst recent 5-minute wick, from one candle request. */
+export async function fetchCandleRisk(pair: string): Promise<{ atrPct: number | null; wickPct: number | null }> {
+  const bars = await fetchMinuteBars(pair);
+  if (!bars) return { atrPct: null, wickPct: null };
+  const { atrPercent, recentWickPct } = await import("./strategy");
+  return { atrPct: atrPercent(bars), wickPct: recentWickPct(bars) };
 }
 
 export async function fetchSolPrice(): Promise<number | null> {

@@ -3,7 +3,7 @@ import { query, withLock, type Db } from "./db";
 import { describeFees, networkFeeUsd, notionalForRisk, planEntry, planExit } from "./costs";
 import {
   applySell,
-  exitMidFor,
+  gapThroughStop,
   managePosition,
   redact,
   type BookPosition,
@@ -11,7 +11,7 @@ import {
 } from "./logic";
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
-import { dumpPairCache, fetchAtrPct, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
+import { dumpPairCache, fetchCandleRisk, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
 import { COST_MULTIPLE, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
@@ -281,15 +281,32 @@ async function manageOpen(db: Db, settings: Settings, now: number) {
       await persistPosition(db, row, action.position, "open");
       continue;
     }
-    const exitMid = exitMidFor(action.reason, quote.price, action.position.stopPrice);
-    const sold = applySell(action.position, action.tokens, exitMid);
+    const sold = applySell(action.position, action.tokens, quote.price);
     if (action.reason.startsWith("take-profit")) sold.position.tpDone += 1;
     const closed = sold.position.tokenAmount <= sold.position.initialTokens * 0.001;
     await db.query(`UPDATE bot_state SET cash_usd = cash_usd + $1 WHERE id = 1`, [sold.proceeds]);
     await persistPosition(db, row, sold.position, closed ? "closed" : "open", closed ? action.reason : undefined);
-    await recordTrade(db, row, "SELL", sold.fill, sold.costSold, sold.pnl, action.reason, sold.fees.feeUsd, exitMid);
-    const through = exitMid > quote.price ? ` · cote ${quote.price.toPrecision(4)} sous le stop` : "";
-    await log(db, "SELL", `${action.reason} · ${action.fractionLabel} · ${describeFees(sold.fees)}${through}`, {
+    const gapPct = gapThroughStop(action.position.stopPrice, quote.price);
+    let gapUsd = 0;
+    if (gapPct != null && (action.reason === "stop-loss" || action.reason === "trailing stop")) {
+      const fraction = action.position.tokenAmount > 0 ? action.tokens / action.position.tokenAmount : 1;
+      const atStop = planExit({
+        mid: action.position.stopPrice,
+        tokens: action.tokens,
+        cost: action.position.costLeft * fraction,
+        liquidityUsd: action.position.liquidityUsd,
+        swapFeePct: action.position.swapFeePct,
+        platformFeePct: action.position.platformFeePct,
+        networkFeeUsd: action.position.networkFeeUsd,
+      });
+      gapUsd = Math.max(0, atStop.pnl - sold.pnl);
+    }
+    const tradeReason = gapUsd > 0 ? `${action.reason} · gapusd=${gapUsd.toFixed(2)}` : action.reason;
+    await recordTrade(db, row, "SELL", sold.fill, sold.costSold, sold.pnl, tradeReason, sold.fees.feeUsd, quote.price);
+    const gapNote = gapPct == null
+      ? ""
+      : ` · stop $${action.position.stopPrice.toPrecision(4)}, quote $${quote.price.toPrecision(4)}, gap ${(gapPct * 100).toFixed(1)}%`;
+    await log(db, "SELL", `${action.reason} · ${action.fractionLabel} · ${describeFees(sold.fees)}${gapNote}`, {
       symbol: row.symbol,
       size: sold.costSold,
       pnl: sold.pnl,
@@ -386,7 +403,8 @@ async function maybeEnter(db: Db, settings: Settings) {
     }
     const feePct = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
     const roundTrip = expectedRoundTripPct(feePct);
-    const atr = pick.pair_address ? await fetchAtrPct(String(pick.pair_address)) : null;
+    const candle = pick.pair_address ? await fetchCandleRisk(String(pick.pair_address)) : { atrPct: null, wickPct: null };
+    const atr = candle.atrPct;
     const stopPct = stopPercent(atr, settings.stopLossPct);
     const target = 1.5 * stopPct;
     if (!costGate(target, roundTrip)) {
@@ -450,6 +468,11 @@ async function maybeEnter(db: Db, settings: Settings) {
       slippageCap: settings.slippageBps / 10_000,
       maxRoundTripPct: settings.maxRoundTripPct,
     });
+    if (candle.wickPct != null && candle.wickPct > sized.stopPct + 1e-9) {
+      openMints.delete(mint);
+      await skip(db, symbol, `wick ${(candle.wickPct * 100).toFixed(1)}% > stop ${(sized.stopPct * 100).toFixed(1)}%`);
+      continue;
+    }
     if (!(sized.notional > 0)) {
       const probe = planEntry({
         mid: price,
@@ -560,7 +583,7 @@ async function maybeEnter(db: Db, settings: Settings) {
   }
 }
 
-export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ scanned: number; eligible: number; notes: string[] }> {
+export async function runCycle(db: Db, opts: { fullScan: boolean; scan?: Awaited<ReturnType<typeof scanMarket>> }): Promise<{ scanned: number; eligible: number; notes: string[] }> {
   const settings = await loadSettings(db);
   if (settings.killed) return { scanned: 0, eligible: 0, notes: ["killed"] };
   let scanned = 0;
@@ -571,9 +594,12 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ s
     await manageOpen(db, settings, Date.now());
     if (opts.fullScan) {
       await log(db, "SCAN", "scan start");
-      const cached = await db.query(`SELECT pair_cache FROM bot_state WHERE id = 1`);
-      hydratePairCache(cached.rows[0]?.pair_cache ? String(cached.rows[0].pair_cache) : null);
-      const scan = await scanMarket(settings);
+      let scan = opts.scan;
+      if (!scan) {
+        const cached = await db.query(`SELECT pair_cache FROM bot_state WHERE id = 1`);
+        hydratePairCache(cached.rows[0]?.pair_cache ? String(cached.rows[0].pair_cache) : null);
+        scan = await scanMarket(settings);
+      }
       await db.query(`UPDATE bot_state SET pair_cache = $1 WHERE id = 1`, [dumpPairCache()]);
       scanned = scan.pairsSeen;
       eligible = scan.eligible;
@@ -781,10 +807,41 @@ export async function rearmBot(db: Db = { query }): Promise<void> {
 export type TickResult = { scanned: number; eligible: number };
 
 const idleTick: TickResult = { scanned: 0, eligible: 0 };
-let inflight: Promise<TickResult> | null = null;
 
 function logTick(result: TickResult, note?: string): void {
   console.log(`[tick] scanned=${result.scanned} eligible=${result.eligible}${note ? ` ${note}` : ""}`);
+}
+
+const PRICE_MS_OPEN = 4_000;
+const PRICE_MS_FLAT = 15_000;
+
+async function lockRetry<T>(fn: (db: Db) => Promise<T>, tries = 8): Promise<{ ok: true; value: T } | { ok: false }> {
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const locked = await withLock(fn);
+    if (locked.ok) return locked;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return { ok: false };
+}
+
+let scanTask: Promise<TickResult> | null = null;
+
+async function finishScan(settings: Settings): Promise<TickResult> {
+  try {
+    const scan = await scanMarket(settings);
+    const saved = await lockRetry(async (db) => runCycle(db, { fullScan: true, scan }));
+    if (!saved.ok) return idleTick;
+    const result = { scanned: saved.value.scanned, eligible: saved.value.eligible };
+    logTick(result, saved.value.notes[0]);
+    return result;
+  } catch (error) {
+    const message = redact(error instanceof Error ? error.message : "erreur").slice(0, 240);
+    await lockRetry(async (db) => {
+      await db.query(`UPDATE bot_state SET last_error = $1, scanning = false WHERE id = 1`, [message]);
+      await log(db, "SKIP", `cycle interrompu: ${message}`, { level: "error" });
+    });
+    return idleTick;
+  }
 }
 
 export async function maybeRunDue(forceScan = false): Promise<TickResult> {
@@ -792,41 +849,58 @@ export async function maybeRunDue(forceScan = false): Promise<TickResult> {
     const settings = await loadSettings(db);
     if (settings.killed) {
       logTick(idleTick, "killed");
-      return idleTick;
+      return { scan: false as const, settings };
     }
     const state = await db.query<StateRow>(`SELECT last_scan_at, last_price_at, cash_usd FROM bot_state WHERE id = 1`);
     const row = state.rows[0];
     const now = Date.now();
     const lastScan = row?.last_scan_at ? new Date(row.last_scan_at).getTime() : 0;
     const lastPrice = row?.last_price_at ? new Date(row.last_price_at).getTime() : 0;
-    const scanDue = forceScan || now - lastScan >= settings.scanIntervalSec * 1000;
-    const priceDue = now - lastPrice >= 15_000;
-    if (!scanDue && !priceDue) return idleTick;
-    const result = await runCycle(db, { fullScan: scanDue });
-    if (scanDue) logTick(result, result.notes[0]);
-    return { scanned: result.scanned, eligible: result.eligible };
+    const openN = (await openPositions(db)).length;
+    const scanDue = (forceScan || now - lastScan >= settings.scanIntervalSec * 1000) && scanTask == null;
+    const priceDue = now - lastPrice >= (openN > 0 ? PRICE_MS_OPEN : PRICE_MS_FLAT);
+    if (!scanDue && !priceDue) return { scan: false as const, settings };
+    if (priceDue || openN > 0) await manageOpen(db, settings, now);
+    if (!scanDue) return { scan: false as const, settings };
+    const cached = await db.query(`SELECT pair_cache FROM bot_state WHERE id = 1`);
+    hydratePairCache(cached.rows[0]?.pair_cache ? String(cached.rows[0].pair_cache) : null);
+    await db.query(`UPDATE bot_state SET last_scan_at = now(), scanning = true WHERE id = 1`);
+    return { scan: true as const, settings };
   });
   if (!locked.ok) {
     logTick(idleTick, "busy");
     return idleTick;
   }
-  return locked.value;
+  if (locked.value.scan && !scanTask) {
+    const task = finishScan(locked.value.settings);
+    let tracked: Promise<TickResult>;
+    tracked = task.finally(() => {
+      if (scanTask === tracked) scanTask = null;
+    });
+    scanTask = tracked;
+  }
+  if (forceScan && scanTask) return scanTask;
+  return idleTick;
 }
 
-/** One shared tick. A forced scan waits for the current tick, then runs. The promise stays referenced until it finishes. */
+/** Price polls stay short. A scan runs outside the lock so the next poll can still check stops. */
 let lastFinished = 0;
+let pollInflight: Promise<TickResult> | null = null;
 
 export function runTick(forceScan = false): Promise<TickResult> {
-  if (!forceScan && inflight) return inflight;
-  if (!forceScan && Date.now() - lastFinished < 10_000) return Promise.resolve(idleTick);
-  const previous = inflight ?? Promise.resolve(idleTick);
-  const job = previous.then(() => maybeRunDue(forceScan));
+  if (forceScan) {
+    const previous = pollInflight ?? Promise.resolve(idleTick);
+    return previous.then(() => maybeRunDue(true));
+  }
+  if (pollInflight) return pollInflight;
+  if (Date.now() - lastFinished < 3_000) return Promise.resolve(idleTick);
+  const job = maybeRunDue(false);
   let tracked: Promise<TickResult>;
   tracked = job.finally(() => {
     lastFinished = Date.now();
-    if (inflight === tracked) inflight = null;
+    if (pollInflight === tracked) pollInflight = null;
   });
-  inflight = tracked;
+  pollInflight = tracked;
   return job;
 }
 
@@ -840,6 +914,6 @@ export function ensureSchedulerLoop(): void {
     });
   };
   setTimeout(() => kick(true), 400);
-  const loop = setInterval(() => kick(false), 12_000);
+  const loop = setInterval(() => kick(false), PRICE_MS_OPEN);
   if (loop.unref) loop.unref();
 }

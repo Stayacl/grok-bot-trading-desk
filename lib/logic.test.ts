@@ -8,7 +8,7 @@ import {
   filterPair,
   isMajorAsset,
   liveSendBlockers,
-  exitMidFor,
+  gapThroughStop,
   managePosition,
   positionSizeUsd,
   redact,
@@ -117,7 +117,8 @@ test("the entry spread is above a stop measured from the fill", () => {
   pos.tokenAmount = pos.initialTokens;
   const held = managePosition(pos, 1, pos.openedAtMs + 60_000, DEFAULT_SETTINGS);
   assert.equal(held.kind, "hold");
-  assert.equal(exitMidFor("stop-loss", 0.9, 0.94), 0.94);
+  assert.equal(gapThroughStop(0.94, 0.9), (0.94 - 0.9) / 0.94);
+  assert.equal(gapThroughStop(0.94, 0.95), null);
 });
 
 test("un trade sous l'entrée mais au-dessus du stop n'est pas fermé par l'horloge", () => {
