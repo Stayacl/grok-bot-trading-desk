@@ -175,11 +175,49 @@ button { cursor: pointer; }
 .down { color: var(--red); }
 
 .strip, .pending { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
-.strip li, .pending li {
+.pending li {
   display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--card);
   border-radius: 999px; padding: 4px 10px; max-width: 100%; min-width: 0; font-size: 12px;
 }
-.strip li b, .pending li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip li { flex: 1 1 240px; max-width: 420px; min-width: 0; }
+.strip .chip {
+  width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 12px;
+  padding: 8px 10px; text-align: left; font-size: 12px;
+}
+.strip .chip.on { border-color: var(--purple); box-shadow: 0 0 0 1px var(--purple), 0 0 16px rgba(139, 92, 246, 0.35); }
+.chip-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.chip-top b, .chip-top span, .chip-top small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-top span, .chip-top small { margin-left: auto; }
+.chip-top small { margin-left: 0; color: var(--muted); }
+.chip.up .chip-top span { color: var(--green); }
+.chip.down .chip-top span { color: var(--red); }
+.rg { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rg-track { position: relative; height: 8px; border-radius: 99px; background: #121826; }
+.rg.lg .rg-track { height: 14px; }
+.rg-loss, .rg-gain, .rg-zone { position: absolute; top: 0; bottom: 0; }
+.rg-loss { background: linear-gradient(90deg, rgba(255, 61, 110, 0.2), rgba(255, 61, 110, 0.85)); }
+.rg-gain { background: linear-gradient(90deg, rgba(43, 255, 136, 0.35), rgba(43, 255, 136, 0.9)); }
+.rg-zone { background: repeating-linear-gradient(90deg, rgba(250, 204, 21, 0.15), rgba(250, 204, 21, 0.15) 4px, transparent 4px, transparent 7px); }
+.rg-sl, .rg-en, .rg-tp, .rg-tr { position: absolute; top: -2px; bottom: -2px; width: 2px; }
+.rg-sl { background: var(--red); }
+.rg-en { background: #d5deea; }
+.rg-tp { background: var(--green); }
+.rg-tr { background: var(--yellow); width: 2px; box-shadow: 0 0 6px var(--yellow); }
+.rg-px {
+  position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%;
+  background: #f4f7ff; border: 2px solid #22d3ee; box-shadow: 0 0 8px #22d3ee;
+}
+.rg.lg .rg-px { width: 12px; height: 12px; margin: -6px 0 0 -6px; }
+.rg-names { position: relative; height: 12px; font-size: 9px; color: var(--muted); }
+.rg-names span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.rg-names em { position: absolute; right: 0; font-style: normal; }
+.pos-focus { display: flex; flex-direction: column; gap: 6px; }
+.pos-focus p { margin: 0; font-size: 13px; }
+.card-head .x {
+  min-width: 44px; min-height: 36px; border-radius: 10px; border: 1px solid var(--line);
+  background: transparent; color: var(--text);
+}
 .lower { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.8fr); gap: 12px; min-width: 0; }
 .card { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 280px; }
 .chart-card canvas { width: 100%; height: 250px; display: block; border-radius: 10px; }
@@ -242,7 +280,9 @@ button { cursor: pointer; }
   .sub { font-size: 9px; }
   .balance strong { font-size: 22px; }
   .balance small { font-size: 9px; max-width: 168px; }
-  .chart-card canvas { height: 200px; }
+  .chart-card canvas { height: 280px; }
+  .strip li { flex-basis: 100%; max-width: none; }
+  .chip { min-height: 64px; }
 }
 @media (max-width: 480px) {
   .score-card { padding: 10px; }

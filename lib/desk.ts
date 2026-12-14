@@ -1,5 +1,6 @@
 import { planExit, priceForNet } from "./costs";
 import { ensureDb, query } from "./db";
+import { tradeView } from "./levels";
 import { DEFAULT_SETTINGS, type Settings } from "./logic";
 import { loadSettings } from "./engine";
 import { reconcilePnl } from "./pnl";
@@ -26,6 +27,12 @@ export type OpenPosition = {
   openedAt: string;
   heldSec: number;
   stop: number;
+  initialStop: number;
+  tp1: number;
+  trailStop: number | null;
+  beActive: boolean;
+  partialDone: boolean;
+  r: number;
   takeProfits: number[];
   priceAgeSec: number | null;
   priceSource: "dex" | "cache" | "gecko" | "last";
@@ -161,6 +168,17 @@ function markPosition(item: Record<string, unknown>, settings: Settings, quote: 
   const openedMs = item.opened_at ? new Date(String(item.opened_at)).getTime() : now;
   const done = n(item.tp_done);
   const takeProfits = settings.takeProfitLadder.slice(done).map((rung) => priceForNet(exitInput, rung)).filter((price) => price > 0);
+  const levels = tradeView({
+    entry: n(item.entry_price),
+    initialStop: n(item.initial_stop),
+    stop: n(item.stop_price),
+    tpDone: done,
+    sizeUsd: n(item.size_usd),
+    realized: n(item.realized_pnl),
+    unrealized: pnl,
+    stopLossPct: settings.stopLossPct || 0.06,
+    exit: exitInput,
+  });
   const ageSec = quote ? Math.max(0, (now - quote.at) / 1000) : null;
   const value = exit ? exit.proceeds : cost;
   return {
@@ -180,7 +198,13 @@ function markPosition(item: Record<string, unknown>, settings: Settings, quote: 
     fill: n(item.entry_price),
     openedAt: new Date(openedMs).toISOString(),
     heldSec: Math.max(0, (now - openedMs) / 1000),
-    stop: n(item.stop_price),
+    stop: levels.stop,
+    initialStop: levels.initialStop,
+    tp1: levels.tp1,
+    trailStop: levels.trailStop,
+    beActive: levels.beActive,
+    partialDone: levels.partialDone,
+    r: levels.r,
     takeProfits,
     priceAgeSec: ageSec,
     priceSource: quote?.source ?? "last",
@@ -199,8 +223,8 @@ export async function loadDesk(): Promise<DeskPayload> {
   const row = state.rows[0] ?? {};
   const cash = n(row.cash_usd);
   const openRows = await query(
-    `SELECT id, mode, symbol, mint, pair_address, entry_price, entry_mid, mark_price, cost_left, token_amount, opened_at,
-            stop_price, tp_done, liquidity_usd, swap_fee_pct, platform_fee_pct, network_fee_usd, fees_usd
+    `SELECT id, mode, symbol, mint, pair_address, entry_price, entry_mid, mark_price, size_usd, cost_left, token_amount, opened_at,
+            stop_price, initial_stop, tp_done, realized_pnl, liquidity_usd, swap_fee_pct, platform_fee_pct, network_fee_usd, fees_usd
      FROM positions WHERE status = 'open'
      ORDER BY opened_at ASC`,
   );

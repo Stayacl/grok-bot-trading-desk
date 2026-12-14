@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import CandleChart from "./CandleChart";
+import PositionGauge from "./PositionGauge";
 import SettingsPanel from "./SettingsPanel";
 import type { ComponentProps } from "react";
 import type { ScoreCheck } from "@/lib/score";
@@ -18,6 +19,15 @@ type OpenPosition = {
   pnl: number;
   pnlPct: number;
   openedAt: string;
+  entry: number;
+  mark: number;
+  initialStop: number;
+  tp1: number;
+  trailStop: number | null;
+  beActive: boolean;
+  partialDone: boolean;
+  breakeven: number;
+  r: number;
 };
 
 type LogRow = {
@@ -92,6 +102,7 @@ export default function Desk() {
   const [now, setNow] = useState(() => Date.now());
   const [step, setStep] = useState(0);
   const [cursor, setCursor] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const refresh = async () => {
     const res = await fetch("/api/desk", { cache: "no-store" });
@@ -153,11 +164,14 @@ export default function Desk() {
   const verdict = scoring ? "SCORING" : coin.buy ? "BUY" : "PASSED ON";
   const threshold = data?.settings.buyScoreMin ?? 70;
   const positions = data?.positions ?? [];
+  const selected = positions.find((row) => row.id === selectedId) ?? null;
   const focus = positions.find((row) => row.symbol === coin?.symbol) ?? positions[0] ?? null;
-  const chartMint = coin?.mint || focus?.mint || null;
-  const chartPair = coin?.pair || focus?.pair || null;
-  const chartSymbol = coin?.symbol || focus?.symbol || "—";
+  const shown = selected ?? null;
+  const chartMint = shown?.mint || coin?.mint || focus?.mint || null;
+  const chartPair = shown?.pair || coin?.pair || focus?.pair || null;
+  const chartSymbol = shown?.symbol || coin?.symbol || focus?.symbol || "—";
   const inPosition = positions.some((row) => row.mint === chartMint);
+  const chartLevels = shown ? levelsOf(shown) : [];
   const orders = (data?.wins ?? 0) + (data?.losses ?? 0) || data?.tradeCount || 0;
   const clock = hm(new Date(now));
   const callout = latestCallout(data?.closed ?? [], coin);
@@ -304,14 +318,27 @@ export default function Desk() {
 
       {positions.length > 0 && (
         <ul className="strip">
-          {positions.map((row) => (
-            <li key={row.id} className={row.pnl >= 0 ? "up" : "down"}>
-              <Avatar symbol={row.symbol} />
-              <b>{row.symbol}</b>
-              <span>{signed(row.pnl)}</span>
-              <small>{row.pnlPct >= 0 ? "+" : ""}{row.pnlPct.toFixed(1)}%</small>
-            </li>
-          ))}
+          {positions.map((row) => {
+            const on = selected?.id === row.id;
+            return (
+              <li key={row.id}>
+                <button
+                  type="button"
+                  className={`chip ${on ? "on" : ""} ${row.pnl >= 0 ? "up" : "down"}`}
+                  aria-pressed={on}
+                  onClick={() => setSelectedId(on ? null : row.id)}
+                >
+                  <span className="chip-top">
+                    <Avatar symbol={row.symbol} />
+                    <b>{row.symbol}</b>
+                    <span>{signed(row.pnl)}</span>
+                    <small>{row.pnlPct >= 0 ? "+" : ""}{row.pnlPct.toFixed(1)}%</small>
+                  </span>
+                  <PositionGauge position={row} />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -332,11 +359,32 @@ export default function Desk() {
           <div className="card-head">
             <p className="coin-line tight">
               <Avatar symbol={chartSymbol} />
-              <strong>{chartSymbol}/SOL 1m · SPOT</strong>
+              <strong>{chartSymbol}/SOL {shown ? "5m" : "1m"} · SPOT</strong>
             </p>
-            <span className={inPosition ? "up" : ""}>{inPosition ? "IN POSITION" : "FLAT"}</span>
+            {shown ? (
+              <button type="button" className="x" onClick={() => setSelectedId(null)} aria-label="Fermer le graphique de la position">X</button>
+            ) : (
+              <span className={inPosition ? "up" : ""}>{inPosition ? "IN POSITION" : "FLAT"}</span>
+            )}
           </div>
-          <CandleChart mint={chartMint} pair={chartPair} symbol={chartSymbol} />
+          {shown && (
+            <div className="pos-focus">
+              <p className={shown.pnl >= 0 ? "up" : "down"}>
+                {signed(shown.pnl)} · {shown.pnlPct >= 0 ? "+" : ""}{shown.pnlPct.toFixed(1)}% · {shown.r >= 0 ? "+" : ""}{shown.r.toFixed(1)}R
+              </p>
+              <p>tenu {heldFor(shown.openedAt, now)}{shown.partialDone ? " · partiel fait" : ""}</p>
+              <PositionGauge position={shown} large />
+            </div>
+          )}
+          <CandleChart
+            mint={chartMint}
+            pair={chartPair}
+            symbol={chartSymbol}
+            tf={shown ? 5 : 1}
+            entry={shown?.entry ?? null}
+            openedAt={shown?.openedAt ?? null}
+            levels={chartLevels}
+          />
         </article>
         <article className="card log-card">
           <div className="card-head">
@@ -542,6 +590,28 @@ function pct(value: number): number {
 function pf(value: number): string {
   if (!Number.isFinite(value)) return "∞";
   return value.toFixed(2);
+}
+
+function heldFor(openedAt: string, now: number): string {
+  const sec = Math.max(0, (now - new Date(openedAt).getTime()) / 1000);
+  if (sec < 60) return `${Math.floor(sec)}s`;
+  const minutes = Math.floor(sec / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+function levelsOf(row: OpenPosition): { price: number; label: string; color: string }[] {
+  const levels = [
+    { price: row.initialStop, label: "SL", color: "#ff3d6e" },
+    { price: row.entry, label: "ENTRÉE", color: "#d5deea" },
+    { price: row.tp1, label: "TP1", color: "#2bff88" },
+  ];
+  if (row.trailStop != null && row.trailStop > 0) {
+    const nearBe = row.breakeven > 0 && row.trailStop <= row.breakeven * 1.015;
+    levels.push({ price: row.trailStop, label: row.beActive && nearBe ? "BE" : "TRAIL", color: "#facc15" });
+  }
+  return levels.filter((level) => level.price > 0);
 }
 
 function hm(date: Date): string {
