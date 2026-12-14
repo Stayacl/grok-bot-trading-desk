@@ -78,7 +78,7 @@ export type DeskPayload = {
   scanning: boolean;
   lastScanAt: string | null;
   lastError: string | null;
-  regime: "RISK-ON" | "RISK-OFF" | "—";
+  regime: "RISK-ON" | "RISK-SOFT" | "RISK-OFF" | "—";
   performance: Perf;
 };
 
@@ -394,7 +394,7 @@ export async function loadDesk(): Promise<DeskPayload> {
     scanning: row.scanning === true,
     lastScanAt: row.last_scan_at ? new Date(String(row.last_scan_at)).toISOString() : null,
     lastError: row.last_error ? String(row.last_error) : null,
-    regime: row.regime === "RISK-ON" || row.regime === "RISK-OFF" ? row.regime : "—",
+    regime: row.regime === "RISK-ON" || row.regime === "RISK-SOFT" || row.regime === "RISK-OFF" ? row.regime : "—",
     performance: summarizePerformance({
       sells: sellRows,
       equity: equityCurve.map((point) => ({ equity: point.equity })),

@@ -89,6 +89,7 @@ function freshBook(): Book {
       regime: null,
       reset_at: null,
       strategy_since: null,
+      pair_cache: null,
     },
     cycle_lock: { id: 1, owner: null, until: null },
     candidates: [],

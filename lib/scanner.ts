@@ -1,5 +1,5 @@
 import { feeFromPair } from "./costs";
-import { classifyRisk, cleanSymbol, filterPair, isMajorMint, isPubkey, type Settings } from "./logic";
+import { classifyRisk, cleanSymbol, createdAtMs, filterPair, isMajorMint, isPubkey, type Settings } from "./logic";
 
 const DEX = "https://api.dexscreener.com";
 const RUG = "https://api.rugcheck.xyz/v1/tokens";
@@ -31,12 +31,12 @@ export type ScannedPair = {
 };
 
 const RESPONSE_CAP = 800_000;
-const MAX_MINTS = 16;
-const MAX_TRACKED = 36;
+const MAX_MINTS = 24;
+const MAX_TRACKED = 80;
 const CACHE_MS = 20 * 60_000;
 const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&include=base_token";
 
-type Source = { name: string; url: string; kind: "mints" | "pairs" | "gecko" };
+type Source = { name: string; url: string; kind: "mints" | "pairs" | "gecko" | "jupiter" };
 
 const SOURCES: Source[] = [
   { name: "profils", url: `${DEX}/token-profiles/latest/v1`, kind: "mints" },
@@ -45,12 +45,14 @@ const SOURCES: Source[] = [
   { name: "recherche", url: `${DEX}/latest/dex/search?q=solana`, kind: "pairs" },
   { name: "gecko trending", url: GECKO, kind: "gecko" },
   { name: "gecko trending 2", url: "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2&include=base_token", kind: "gecko" },
+  { name: "jupiter organic", url: "https://lite-api.jup.ag/tokens/v2/toporganicscore/6h?limit=40", kind: "jupiter" },
   { name: "gecko new", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1&include=base_token", kind: "gecko" },
   { name: "gecko new 2", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=2&include=base_token", kind: "gecko" },
   { name: "gecko new 3", url: "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=3&include=base_token", kind: "gecko" },
 ];
 
 let sourceCursor = 0;
+const sourceQuietUntil = new Map<string, number>();
 let pairCache: { at: number; pairs: SlimPair[] } | null = null;
 const markCache = new Map<string, { price: number; pair: string; at: number }>();
 
@@ -183,7 +185,7 @@ function slimPair(row: RawPair, allowMajor: boolean): SlimPair | null {
     pairAddress: row.pairAddress ?? "",
     priceUsd: row.priceUsd,
     liquidityUsd: row.liquidity?.usd ?? 0,
-    pairCreatedAt: typeof row.pairCreatedAt === "number" ? row.pairCreatedAt : null,
+    pairCreatedAt: createdAtMs(typeof row.pairCreatedAt === "number" ? row.pairCreatedAt : null),
     changeM5: row.priceChange?.m5 ?? 0,
     changeH1: row.priceChange?.h1 ?? 0,
     changeH6: row.priceChange?.h6 ?? 0,
@@ -202,7 +204,9 @@ function slimPair(row: RawPair, allowMajor: boolean): SlimPair | null {
 function consider(into: Map<string, SlimPair>, pair: SlimPair, max: number) {
   const prev = into.get(pair.mint);
   if (prev) {
-    if (pair.liquidityUsd >= prev.liquidityUsd) into.set(pair.mint, pair);
+    const created = pair.pairCreatedAt ?? prev.pairCreatedAt;
+    if (pair.liquidityUsd >= prev.liquidityUsd) into.set(pair.mint, { ...pair, pairCreatedAt: created });
+    else if (prev.pairCreatedAt == null && pair.pairCreatedAt != null) prev.pairCreatedAt = pair.pairCreatedAt;
     return;
   }
   if (into.size >= max) {
@@ -303,10 +307,30 @@ function pairsFrom(payload: unknown): RawPair[] {
   return [];
 }
 
-async function loadOneSource(notes: string[], failure: (error: unknown) => string): Promise<SlimPair[]> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+function nextSource(): Source | null {
+  const now = Date.now();
+  for (let i = 0; i < SOURCES.length; i++) {
     const source = SOURCES[sourceCursor % SOURCES.length];
     sourceCursor += 1;
+    if ((sourceQuietUntil.get(source.name) ?? 0) > now) continue;
+    return source;
+  }
+  return null;
+}
+
+function absorbJupiter(payload: unknown, mints: Set<string>) {
+  if (!Array.isArray(payload)) return;
+  for (const row of payload) {
+    if (mints.size >= MAX_MINTS) return;
+    const mint = String((row as { id?: string }).id ?? "");
+    if (isPubkey(mint) && !isMajorMint(mint)) mints.add(mint);
+  }
+}
+
+async function loadOneSource(notes: string[], failure: (error: unknown) => string): Promise<SlimPair[]> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const source = nextSource();
+    if (!source) break;
     const found = new Map<string, SlimPair>();
     try {
       const payload = await getJson(source.url);
@@ -314,10 +338,11 @@ async function loadOneSource(notes: string[], failure: (error: unknown) => strin
       else if (source.kind === "pairs") absorb(payload, found, false, MAX_TRACKED);
       else {
         const mints = new Set<string>();
-        collectMints(payload, mints);
+        if (source.kind === "jupiter") absorbJupiter(payload, mints);
+        else collectMints(payload, mints);
         const missing = [...mints].slice(0, MAX_MINTS);
         if (missing.length > 0) {
-          await pause(500);
+          await pause(400);
           absorb(await getJson(`${DEX}/tokens/v1/solana/${missing.join(",")}`), found, false, MAX_TRACKED);
         }
       }
@@ -326,10 +351,26 @@ async function loadOneSource(notes: string[], failure: (error: unknown) => strin
     } catch (error) {
       const message = failure(error);
       notes.push(`source ${source.name}: ${message}`);
-      if (!message.includes("limite de débit")) return [];
+      if (message.includes("limite de débit")) sourceQuietUntil.set(source.name, Date.now() + 90_000 * (attempt + 1));
+      else return [];
     }
   }
   return [];
+}
+
+export function hydratePairCache(raw: string | null): void {
+  if (pairCache || !raw) return;
+  try {
+    const pairs = JSON.parse(raw) as SlimPair[];
+    if (!Array.isArray(pairs) || pairs.length === 0) return;
+    pairCache = { at: Date.now(), pairs: pairs.filter((pair) => pair && isPubkey(pair.mint)).slice(0, 80) };
+  } catch {
+    /* a bad cache row is ignored */
+  }
+}
+
+export function dumpPairCache(): string {
+  return JSON.stringify((pairCache?.pairs ?? []).slice(0, 80));
 }
 
 export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 8): Promise<{
@@ -350,7 +391,7 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
     for (const pair of pairCache.pairs) merged.set(pair.mint, pair);
   }
   for (const pair of loaded) merged.set(pair.mint, pair);
-  const ranked = [...merged.values()].sort((a, b) => b.liquidityUsd - a.liquidityUsd).slice(0, 48);
+  const ranked = [...merged.values()].sort((a, b) => b.liquidityUsd - a.liquidityUsd).slice(0, 80);
   if (ranked.length > 0) {
     const at = Date.now();
     pairCache = { at, pairs: ranked };
@@ -451,18 +492,34 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   const rejected = new Map<string, number>();
   for (const row of drafted) {
     if (row.verdict !== "IGNORÉ") continue;
-    const key = row.reason.startsWith("liquidité") ? "liquidité" : row.reason.startsWith("âge") ? "âge" : row.reason.startsWith("prix") ? "prix" : "filtre";
+    const key = row.reason.startsWith("liquidité")
+      ? "liquidité"
+      : row.reason.includes("inconnu")
+        ? "âge?"
+        : row.reason.includes("<")
+          ? "âge<"
+          : row.reason.includes(">")
+            ? "âge>"
+            : row.reason.startsWith("prix")
+              ? "prix"
+              : "filtre";
     rejected.set(key, (rejected.get(key) ?? 0) + 1);
   }
   if (rejected.size > 0) {
     notes.push(`rejets: ${[...rejected.entries()].map(([key, count]) => `${key} ${count}`).join(", ")}`);
   }
+  const ageSample = [...best.values()].slice(0, 5).map((pair) => {
+    const ms = createdAtMs(pair.pairCreatedAt);
+    const age = ms == null ? "?" : ((now - ms) / 3_600_000).toFixed(1);
+    return `${cleanSymbol(pair.symbol)} ${age}h/${Math.round(pair.liquidityUsd / 1000)}k`;
+  });
+  if (ageSample.length > 0) notes.push(`âges ${ageSample.join(", ")}`);
   const fresh = eligibleRows.filter((row) => row.ageHours > 0 && row.ageHours <= 24).length;
   const rank = { VALIDÉ: 0, BLOQUÉ: 1, PRUDENCE: 2, IGNORÉ: 3 };
   const rows = drafted
     .filter((row) => row.verdict !== "IGNORÉ")
     .sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.liquidityUsd - a.liquidityUsd)
-    .slice(0, 24);
+    .slice(0, 40);
   return {
     pairsSeen,
     eligible: eligibleRows.length,
@@ -644,7 +701,10 @@ export async function fetchPrices(mints: string[]): Promise<Map<string, { price:
   return out;
 }
 
-export async function readRegime(previous?: "RISK-ON" | "RISK-OFF" | null): Promise<"RISK-ON" | "RISK-OFF"> {
+export async function readRegime(previous?: string | null): Promise<{ mode: "on" | "soft" | "hard"; label: "RISK-ON" | "RISK-SOFT" | "RISK-OFF"; h1: number | null }> {
+  const keep = previous === "RISK-ON" ? "on" : previous === "RISK-SOFT" ? "soft" : previous === "RISK-OFF" ? "hard" : null;
+  const asLabel = (mode: "on" | "soft" | "hard"): "RISK-ON" | "RISK-SOFT" | "RISK-OFF" =>
+    mode === "on" ? "RISK-ON" : mode === "soft" ? "RISK-SOFT" : "RISK-OFF";
   try {
     const payload = await getJson(`${DEX}/tokens/v1/solana/${SOL_FOR_PRICE}`);
     const rows = Array.isArray(payload) ? payload : [];
@@ -659,15 +719,17 @@ export async function readRegime(previous?: "RISK-ON" | "RISK-OFF" | null): Prom
       h1 = typeof rec.priceChange.h1 === "number" ? rec.priceChange.h1 : null;
       h6 = typeof rec.priceChange.h6 === "number" ? rec.priceChange.h6 : null;
     }
-    if (h1 == null && h6 == null) return previous === "RISK-ON" ? "RISK-ON" : "RISK-OFF";
-    // Dead band around zero so a 0.1% SOL wiggle does not flip the book every scan.
-    if (h1 != null && h1 >= 0.4) return "RISK-ON";
-    if (h1 != null && h1 <= -0.8) return "RISK-OFF";
-    if ((h6 ?? -99) >= 1 && (h1 ?? 0) > -0.4) return "RISK-ON";
-    if (previous === "RISK-ON" || previous === "RISK-OFF") return previous;
-    return (h1 ?? -99) > 0 ? "RISK-ON" : "RISK-OFF";
+    if (h1 == null && h6 == null) {
+      const mode = keep ?? "soft";
+      return { mode, label: asLabel(mode), h1: null };
+    }
+    let mode: "on" | "soft" | "hard" = "soft";
+    if (h1 != null && h1 <= -3) mode = "hard";
+    else if ((h1 != null && h1 >= 0.4) || ((h6 ?? -99) >= 1 && (h1 ?? 0) > -0.4)) mode = "on";
+    return { mode, label: asLabel(mode), h1 };
   } catch {
-    return previous === "RISK-ON" ? "RISK-ON" : "RISK-OFF";
+    const mode = keep === "hard" ? "hard" : keep ?? "soft";
+    return { mode, label: asLabel(mode), h1: null };
   }
 }
 

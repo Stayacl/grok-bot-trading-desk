@@ -39,6 +39,8 @@ export function replay(input: {
   mode: "old" | "new";
   /** When false, positions leave only by stop, partial take-profit, or the trail. */
   timers?: boolean;
+  /** Wider entries: block only on a -3% SOL hour, otherwise halve size when SOL is under its average. */
+  wider?: boolean;
   equity0?: number;
 }): { trades: ReplayTrade[]; equity: number; maxDrawdown: number } {
   const timers = input.timers ?? true;
@@ -66,7 +68,11 @@ export function replay(input: {
     for (const [ts, close] of solAt) if (ts <= t) solCloses.push(close);
     const solEma = ema(solCloses.slice(-24), 12);
     const solNow = solCloses[solCloses.length - 1];
+    const solPrev = solCloses.length > 12 ? solCloses[solCloses.length - 13] : solNow;
+    const solHour = solNow != null && solPrev != null && solPrev > 0 ? solNow / solPrev - 1 : 0;
     const riskOn = solEma != null && solNow != null && solNow > solEma;
+    const hardOff = solHour < -0.03;
+    const soft = !riskOn && !hardOff;
     for (const event of byTime.get(t) ?? []) {
       const held = open.get(event.id);
       if (held) {
@@ -118,10 +124,12 @@ export function replay(input: {
       if (input.mode === "old") {
         if (!(ret > -0.02)) continue;
       } else {
-        if (!riskOn) continue;
+        if (input.wider ? hardOff : !riskOn) continue;
         const ma = ema(look.map((bar) => bar.c), 8);
         if (ma == null || event.bar.c < ma) continue;
-        if (!(event.bar.v > volAvg * 1.5) || !(ret > 0) || m5 > 0.08) continue;
+        const volMult = input.wider ? 1.2 : 1.5;
+        const minRet = input.wider ? -0.005 : 0;
+        if (!(event.bar.v > volAvg * volMult) || !(ret > minRet) || m5 > 0.08) continue;
         const expected = Math.max(ret, (range ?? 0) / event.bar.c);
         if (expected < 0.012 * 3) continue;
         const lossAt = lastLoss.get(event.id) ?? 0;
@@ -133,6 +141,7 @@ export function replay(input: {
       const stopPct = input.mode === "old" ? 0.08 : Math.min(0.18, Math.max(0.03, 2 * ((range ?? event.bar.c * 0.03) / event.bar.c)));
       const riskBudget = input.mode === "old" ? equity * 0.02 : equity * 0.01;
       let size = input.mode === "old" ? Math.min(equity * 0.02, cash) : Math.min(riskBudget / stopPct, equity * 0.05, cash);
+      if (input.wider && soft) size *= 0.5;
       const heat = [...open.values()].reduce((sum, row) => sum + row.riskUsd, 0);
       if (input.mode === "new" && heat + size * stopPct > equity * 0.06) continue;
       if (!(size >= 1) || !(cash > size)) continue;

@@ -61,7 +61,7 @@ type DeskData = {
   settings: Settings;
   scanning: boolean;
   lastError: string | null;
-  regime: "RISK-ON" | "RISK-OFF" | "—";
+  regime: "RISK-ON" | "RISK-SOFT" | "RISK-OFF" | "—";
   performance: {
     trades: number;
     winRate: number;
@@ -213,7 +213,7 @@ export default function Desk() {
         <span>DD {(100 * (data?.performance?.maxDrawdown ?? 0)).toFixed(1)}%</span>
         <span>FEES {usd(data?.performance?.fees ?? 0)}</span>
         <span className={(data?.performance?.dailyPnl ?? 0) >= 0 ? "on" : "off"}>DAY {signed(data?.performance?.dailyPnl ?? 0)}</span>
-        <span className={data?.regime === "RISK-ON" ? "on" : "off"}>{data?.regime ?? "—"}</span>
+        <span className={data?.regime === "RISK-ON" ? "on" : data?.regime === "RISK-SOFT" ? "soft" : "off"}>{data?.regime ?? "—"}</span>
       </section>
 
       <section className="score-card">
@@ -286,7 +286,8 @@ export default function Desk() {
             </article>
             <table className="rules">
               <tbody>
-                <tr><td>buys at {threshold}+</td><td className="up">yes</td></tr>
+                <tr><td>buys at 80+</td><td className="up">yes</td></tr>
+                <tr><td>quiet SOL halves size</td><td>on</td></tr>
                 <tr><td>risk {pct(data?.settings.riskPct ?? 0.01)}% / stop ATR</td><td className="down">on</td></tr>
                 <tr><td>heat 6% · day -3%</td><td>on</td></tr>
                 <tr><td>+1.5R then break-even</td><td>{data?.settings.maxOpenPositions ?? 5}</td></tr>

@@ -128,13 +128,21 @@ async function applyPace(db: Sql): Promise<void> {
 
 async function applyStrategy(db: Sql): Promise<void> {
   const current = await db.query(`SELECT strategy_version FROM settings WHERE id = 1`);
-  const version = Number(current.rows[0]?.strategy_version ?? 0);
-  if (version >= 1) return;
-  await db.query(
-    `UPDATE settings SET risk_pct = 0.01, max_position_pct = 0.05, max_open_positions = 5, buy_score_min = 80, stop_loss_pct = 0.06, time_stop_sec = 2700, strategy_version = 1 WHERE id = 1`,
-  );
-  await db.query(`UPDATE bot_state SET strategy_since = now() WHERE id = 1 AND strategy_since IS NULL`);
-  console.log("[tick] strategy 1% risk · 5 positions · score 80 · ATR stop");
+  let version = Number(current.rows[0]?.strategy_version ?? 0);
+  if (version < 1) {
+    await db.query(
+      `UPDATE settings SET risk_pct = 0.01, max_position_pct = 0.05, max_open_positions = 5, buy_score_min = 80, stop_loss_pct = 0.06, time_stop_sec = 2700, strategy_version = 1 WHERE id = 1`,
+    );
+    await db.query(`UPDATE bot_state SET strategy_since = now() WHERE id = 1 AND strategy_since IS NULL`);
+    console.log("[tick] strategy 1% risk · 5 positions · score 80 · ATR stop");
+    version = 1;
+  }
+  if (version < 2) {
+    await db.query(
+      `UPDATE settings SET min_age_hours = 0.5, max_age_days = 14, min_liquidity_usd = 20000, buy_score_min = 80, strategy_version = 2 WHERE id = 1`,
+    );
+    console.log("[tick] universe 30m–14d · liq $20k · score 80");
+  }
 }
 
 /** Flattens the paper book only when settings.reset_book was turned on. Default is off. */

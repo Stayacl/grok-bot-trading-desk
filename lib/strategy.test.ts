@@ -5,12 +5,20 @@ import {
   cappedRiskPct,
   costGate,
   dailyLossHit,
+  entryTier,
   heatAllows,
   reentryBlocked,
   regimeFromChanges,
   riskSizeUsd,
   summarizePerformance,
 } from "./strategy";
+
+test("a quiet tape trades smaller and a score under 80 is skipped", () => {
+  assert.equal(entryTier(74, "on"), null);
+  assert.equal(entryTier(84, "on")?.riskPct, 0.01);
+  assert.equal(entryTier(84, "soft")?.riskPct, 0.005);
+  assert.equal(entryTier(90, "hard"), null);
+});
 
 test("SOL above the short window is risk-on, a down hour is risk-off", () => {
   assert.equal(regimeFromChanges(1.2, -2), "RISK-ON");

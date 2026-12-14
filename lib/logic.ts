@@ -150,6 +150,12 @@ export function positionSizeUsd(equity: number, cash: number, settings: Settings
 
 export type AgeFilter = { ok: true; ageHours: number } | { ok: false; reason: string };
 
+/** DexScreener usually sends milliseconds. A few payloads send unix seconds. */
+export function createdAtMs(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value) || value <= 0) return null;
+  return value < 1e12 ? value * 1000 : value;
+}
+
 export function filterPair(input: {
   liquidityUsd: number | null;
   createdAtMs: number | null;
@@ -160,10 +166,11 @@ export function filterPair(input: {
   if (!(liq >= input.settings.minLiquidityUsd)) {
     return { ok: false, reason: `liquidité $${Math.round(liq).toLocaleString("en-US")} < $${Math.round(input.settings.minLiquidityUsd).toLocaleString("en-US")}` };
   }
-  if (input.createdAtMs == null || !Number.isFinite(input.createdAtMs)) {
+  const created = createdAtMs(input.createdAtMs);
+  if (created == null) {
     return { ok: false, reason: "âge inconnu" };
   }
-  const ageHours = (input.now - input.createdAtMs) / 3_600_000;
+  const ageHours = (input.now - created) / 3_600_000;
   if (ageHours < input.settings.minAgeHours) {
     return { ok: false, reason: `âge ${ageHours.toFixed(1)} h < ${input.settings.minAgeHours} h` };
   }

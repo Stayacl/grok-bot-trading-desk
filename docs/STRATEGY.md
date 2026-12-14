@@ -65,7 +65,20 @@ Nothing in this change rewrites cash or open positions. `book_version` stays whe
 
 `npx tsx scripts/backtest.ts` pulls recent Solana pools from GeckoTerminal, takes 5-minute candles, and replays the old rules and these rules on the same bars with the same 0.6% per-side cost. The cut is chronological: the first 60% of bar timestamps are the train window, the last 40% are the test window. Parameters were not refit on the train window. Rug and holder checks are not in the candles, so both sides are too willing to buy unsafe coins. The comparison is about timing, costs, and payoff, not about safety.
 
-The comparison that matches this change uses the same 19-pool, two-day GeckoTerminal sample as before (rate limits, not 100–300 names) and the same entries. “Current” still force-closes a position that is below the entry after 45 minutes. “No timer” never does: stop, a +1.5R partial, then break-even or the trail. Parameters were not refit. The first 60% of bar times is train. The last 40% is test.
+A later pass checked whether a quieter SOL tape and slightly weaker entries would produce more trades without giving the edge away. Same 19-pool candle set, no time exits, parameters not refit. “Current” still refuses every entry unless SOL is above its short average. “Wider” blocks only when the SOL hour is under −3%, halves size otherwise, and lets a slightly weaker bar through as a stand-in for buying a score of 70. Trades per day are not a live forecast: the test slice is only part of a day, and the sim can enter many pools on the same bar.
+
+| window | rules | trades | trades/day | win rate | profit factor | max DD | return | exits |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| train | hard regime | 29 | 14.6 | 37.9% | 0.57 | 6.5% | −4.0% | stop 19, partial 5, trail 5 |
+| train | soft regime, weaker bars | 47 | 23.7 | 51.1% | 0.56 | 3.5% | −3.1% | stop 23, partial 12, trail 12 |
+| test | hard regime | 24 | 69 | 66.7% | 1.53 | 1.9% | +1.8% | partial 8, trail 8, stop 8 |
+| test | soft regime, weaker bars | 26 | 75 | 38.5% | 0.42 | 4.5% | −3.3% | stop 16, partial 5, trail 5 |
+
+More trades did not help. The train window is still a loss either way. The test window goes from a small gain to a loss, and the profit factor falls from 1.53 to 0.42, because the extra entries are mostly stop-outs. A score of 70 is therefore not a buy. What did change in production is the universe and the hard off-switch: a flat SOL hour no longer blocks an 80, it only halves size, and a block requires an hourly SOL drop of 3% or more.
+
+Live source counts, not this replay, are why the age window moved. On 14 Dec 2026, DexScreener’s latest profiles were mostly under an hour old (14 of 19 under 1h, median 0.7h) and almost all under $2k of liquidity. GeckoTerminal trending pools were liquid (20 of 20 at or above $20k) but old (11 of 20 older than 7 days, median about 47 days). The scan kept the deepest pools first, so a full pass could be 36 names and 0 inside 1 hour–7 days. The window is now 30 minutes to 14 days and $20k, which is where TWO-like names and the liquid half of that trending page actually sit. Timestamps below 1e12 are treated as seconds. A missing creation time no longer overwrites a known one.
+
+The comparison that matches the clock removal uses the same 19-pool sample. “Current” still force-closes a position that is below the entry after 45 minutes. “No timer” never does.
 
 | window | rules | trades | win rate | profit factor | max DD | return | exits |
 | --- | --- | --- | --- | --- | --- | --- | --- |

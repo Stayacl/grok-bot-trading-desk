@@ -84,8 +84,9 @@ async function main() {
     for (const trade of trades) counts[trade.reason] = (counts[trade.reason] ?? 0) + 1;
     return counts;
   };
-  const report = (label: string, start: number, end: number, timers: boolean) => {
-    const run = replay({ pools: series, sol, from: start, to: end, mode: "new", timers });
+  const report = (label: string, start: number, end: number, wider: boolean) => {
+    const run = replay({ pools: series, sol, from: start, to: end, mode: "new", timers: false, wider });
+    const days = Math.max(1 / 24, (end - start) / 86_400_000);
     const stats = summarizePerformance({
       sells: run.trades.map((trade) => ({ pnl: trade.pnl, risk: Math.max(0.01, trade.risk), at: trade.at })),
       equity: [{ equity: 10_000 }, { equity: run.equity }],
@@ -96,6 +97,7 @@ async function main() {
       label,
       pools: series.length,
       trades: stats.trades,
+      tradesPerDay: stats.trades / days,
       winRate: stats.winRate,
       avgWin: stats.avgWin,
       avgLoss: stats.avgLoss,
@@ -115,14 +117,14 @@ async function main() {
     cut,
     to,
     train: {
-      current: report("current (45m no-progress)", from, cut, true),
-      noTimer: report("no timer + break-even", from, cut, false),
+      current: report("current hard regime", from, cut, false),
+      wider: report("soft regime + more entries", from, cut, true),
     },
     test: {
-      current: report("current (45m no-progress)", cut, to, true),
-      noTimer: report("no timer + break-even", cut, to, false),
+      current: report("current hard regime", cut, to, false),
+      wider: report("soft regime + more entries", cut, to, true),
     },
-    note: "Same pools, fee model (0.6% per side), and entry rules. Current still force-closes a trade that is below entry after 45 minutes. The other never closes on a clock: stop, +1.5R partial, then break-even or the trail. Parameters were not refit. Rug checks are not in the candles.",
+    note: "Same 5-minute candles and 0.6% per-side cost. Neither side uses a time exit. Current blocks entries unless SOL is above its short average. Wider blocks only when the SOL hour is under -3%, otherwise halves size, and lets a slightly weaker bar through as a stand-in for a 70 score. This is not the live age filter. Rug checks are absent. Parameters were not refit.",
   };
   writeFileSync("/tmp/backtest-report.json", JSON.stringify(table, null, 2));
   console.log(JSON.stringify(table, null, 2));

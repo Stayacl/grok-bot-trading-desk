@@ -62,6 +62,13 @@ test("le risque et la taille ne dépassent pas les plafonds", () => {
 
 test("filtre liquidité et âge", () => {
   const now = Date.now();
+  const seconds = filterPair({
+    liquidityUsd: 80_000,
+    createdAtMs: Math.floor((now - 5 * 3_600_000) / 1000),
+    now,
+    settings: DEFAULT_SETTINGS,
+  });
+  assert.equal(seconds.ok, true);
   const young = filterPair({ liquidityUsd: 80_000, createdAtMs: now - 10 * 60_000, now, settings: DEFAULT_SETTINGS });
   assert.equal(young.ok, false);
   const ok = filterPair({ liquidityUsd: 80_000, createdAtMs: now - 5 * 3_600_000, now, settings: DEFAULT_SETTINGS });

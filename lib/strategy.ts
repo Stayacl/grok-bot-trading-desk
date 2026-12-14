@@ -9,6 +9,14 @@ export const ATR_MULT = 2;
 export const MIN_SAMPLE = 30;
 
 export type Regime = "RISK-ON" | "RISK-OFF";
+export type RegimeMode = "on" | "soft" | "hard";
+
+/** Hard block only on a real hourly SOL drop. A quiet tape still allows a score of 80, at half size.
+ *  A 70-point tier was tried in replay and lost money on the held-out window, so it is not used. */
+export function entryTier(score: number, mode: RegimeMode): { riskPct: number } | null {
+  if (mode === "hard" || score < 80) return null;
+  return { riskPct: mode === "soft" ? 0.005 : 0.01 };
+}
 
 export function regimeFromChanges(changeH1: number | null, changeH6: number | null): Regime {
   if (changeH1 == null && changeH6 == null) return "RISK-OFF";

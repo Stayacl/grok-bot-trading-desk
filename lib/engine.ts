@@ -10,8 +10,8 @@ import {
 } from "./logic";
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
-import { fetchAtrPct, fetchSolPrice, quoteHeld, readRegime, scanMarket } from "./scanner";
-import { cappedRiskPct, costGate, dailyLossHit, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
+import { dumpPairCache, fetchAtrPct, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
+import { cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -319,12 +319,11 @@ async function maybeEnter(db: Db, settings: Settings) {
     return;
   }
   const state = await db.query(`SELECT regime, strategy_since FROM bot_state WHERE id = 1`);
-  const previous = state.rows[0]?.regime === "RISK-ON" || state.rows[0]?.regime === "RISK-OFF" ? state.rows[0].regime : null;
-  const regime = await readRegime(previous);
+  const regime = await readRegime(state.rows[0]?.regime ? String(state.rows[0].regime) : null);
   const strategySince = state.rows[0]?.strategy_since ? new Date(String(state.rows[0].strategy_since)).getTime() : null;
-  await db.query(`UPDATE bot_state SET regime = $1 WHERE id = 1`, [regime]);
-  if (regime !== "RISK-ON") {
-    await log(db, "SKIP", "régime RISK-OFF");
+  await db.query(`UPDATE bot_state SET regime = $1 WHERE id = 1`, [regime.label]);
+  if (regime.mode === "hard") {
+    await log(db, "SKIP", `régime RISK-OFF sol ${regime.h1 == null ? "?" : regime.h1.toFixed(1)}%`);
     return;
   }
   const history = await db.query(`SELECT side, mint, pnl_usd, size_usd, at FROM trades ORDER BY at DESC LIMIT 120`);
@@ -384,9 +383,10 @@ async function maybeEnter(db: Db, settings: Settings) {
       await skip(db, symbol, "move does not cover 3x costs");
       continue;
     }
-    if (!scored.buy) {
+    const tier = entryTier(scored.score, regime.mode);
+    if (!tier) {
       openMints.delete(mint);
-      await skip(db, symbol, `score ${scored.score} · under ${settings.buyScoreMin}`);
+      await skip(db, symbol, `score ${scored.score} · under 80`);
       continue;
     }
     if (!(n(pick.change_h1) > -2) && !(n(pick.change_h24) > 0)) {
@@ -410,7 +410,7 @@ async function maybeEnter(db: Db, settings: Settings) {
           avgLoss: Math.abs(losers.reduce((sum, row) => sum + row.pnl, 0) / Math.max(1, losers.length)),
         }
       : null;
-    const desired = riskSizeUsd(equity, budget, stopPct, cappedRiskPct(settings.riskPct, sample), settings.maxPositionPct);
+    const desired = riskSizeUsd(equity, budget, stopPct, cappedRiskPct(tier.riskPct, sample), settings.maxPositionPct);
     const openHeat = heatUsd(rows.map((row) => ({ size: row.cost_left, entry: row.entry_price, stop: row.initial_stop ?? row.stop_price })));
     if (!heatAllows(equity, openHeat, desired * stopPct)) {
       openMints.delete(mint);
@@ -549,7 +549,10 @@ export async function runCycle(db: Db, opts: { fullScan: boolean }): Promise<{ s
     await manageOpen(db, settings, Date.now());
     if (opts.fullScan) {
       await log(db, "SCAN", "scan start");
+      const cached = await db.query(`SELECT pair_cache FROM bot_state WHERE id = 1`);
+      hydratePairCache(cached.rows[0]?.pair_cache ? String(cached.rows[0].pair_cache) : null);
       const scan = await scanMarket(settings);
+      await db.query(`UPDATE bot_state SET pair_cache = $1 WHERE id = 1`, [dumpPairCache()]);
       scanned = scan.pairsSeen;
       eligible = scan.eligible;
       notes = scan.notes;
