@@ -13,10 +13,11 @@ import {
   summarizePerformance,
 } from "./strategy";
 
-test("a quiet tape trades smaller and a score under 80 is skipped", () => {
-  assert.equal(entryTier(74, "on"), null);
-  assert.equal(entryTier(84, "on")?.riskPct, 0.01);
-  assert.equal(entryTier(84, "soft")?.riskPct, 0.005);
+test("a 70 scores a quarter-percent probe and a quiet tape halves it", () => {
+  assert.equal(entryTier(68, "on"), null);
+  assert.deepEqual(entryTier(74, "on"), { riskPct: 0.0025, probe: true });
+  assert.deepEqual(entryTier(84, "on"), { riskPct: 0.01, probe: false });
+  assert.deepEqual(entryTier(74, "soft"), { riskPct: 0.00125, probe: true });
   assert.equal(entryTier(90, "hard"), null);
 });
 

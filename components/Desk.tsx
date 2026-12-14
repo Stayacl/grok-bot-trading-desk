@@ -73,6 +73,7 @@ type DeskData = {
     fees: number;
     dailyPnl: number;
   };
+  tiers: { probe: { trades: number; expectancyUsd: number; profitFactor: number }; full: { trades: number; expectancyUsd: number; profitFactor: number } };
 };
 
 const CHECK_COLOR: Record<string, string> = {
@@ -214,6 +215,8 @@ export default function Desk() {
         <span>FEES {usd(data?.performance?.fees ?? 0)}</span>
         <span className={(data?.performance?.dailyPnl ?? 0) >= 0 ? "on" : "off"}>DAY {signed(data?.performance?.dailyPnl ?? 0)}</span>
         <span className={data?.regime === "RISK-ON" ? "on" : data?.regime === "RISK-SOFT" ? "soft" : "off"}>{data?.regime ?? "—"}</span>
+        <span>PROBE {data?.tiers?.probe.trades ?? 0} · E {signed(data?.tiers?.probe.expectancyUsd ?? 0)} · PF {pf(data?.tiers?.probe.profitFactor ?? 0)}</span>
+        <span>FULL {data?.tiers?.full.trades ?? 0} · E {signed(data?.tiers?.full.expectancyUsd ?? 0)} · PF {pf(data?.tiers?.full.profitFactor ?? 0)}</span>
       </section>
 
       <section className="score-card">
@@ -286,7 +289,7 @@ export default function Desk() {
             </article>
             <table className="rules">
               <tbody>
-                <tr><td>buys at 80+</td><td className="up">yes</td></tr>
+                <tr><td>70 probe 0.25% · 80 full</td><td className="up">yes</td></tr>
                 <tr><td>quiet SOL halves size</td><td>on</td></tr>
                 <tr><td>risk {pct(data?.settings.riskPct ?? 0.01)}% / stop ATR</td><td className="down">on</td></tr>
                 <tr><td>heat 6% · day -3%</td><td>on</td></tr>

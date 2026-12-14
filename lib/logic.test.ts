@@ -6,6 +6,7 @@ import { feeFromPair, fitEntrySize, planEntry, planExit, roundTripCostPct } from
 import {
   classifyRisk,
   filterPair,
+  isMajorAsset,
   liveSendBlockers,
   managePosition,
   positionSizeUsd,
@@ -58,6 +59,13 @@ test("le risque et la taille ne dépassent pas les plafonds", () => {
   assert.equal(next.slippageBps, 300);
   assert.equal(next.liveEnabled, true);
   assert.equal("walletPrivateKey" in next, false);
+});
+
+test("SOL, stables and LSTs are not memecoin candidates", () => {
+  assert.equal(isMajorAsset("not-a-mint", "SOL"), true);
+  assert.equal(isMajorAsset("not-a-mint", "jitoSOL"), true);
+  assert.equal(isMajorAsset("not-a-mint", "USDC"), true);
+  assert.equal(isMajorAsset("not-a-mint", "BONK"), false);
 });
 
 test("filtre liquidité et âge", () => {

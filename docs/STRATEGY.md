@@ -12,7 +12,7 @@ Van Tharp’s form of the same idea is the mean R-multiple: each trade’s profi
 
 Sources: [A short lesson on R and R-multiples](https://vantharp.com/wp-content/uploads/2018/06/A_Short_Lesson_on_R_and_R-multiple.pdf), [Tharp Think](https://vantharpinstitute.com/tharp-think-trading-concepts/).
 
-The entry rule that follows: the planned reward is a +1.5R partial, then a trail. The expected move also has to clear three times the round-trip cost, or the trade is skipped. That cost is the pool fee on both sides plus about 20 bps of expected slippage. The 100 bps slippage setting is only the point at which an order is refused. Treating it as a fee that is always paid made the hurdle about 6% instead of about 3.6%, and that was wrong. Costs were the whole loss on the live book.
+The entry rule that follows: the planned reward is a +1.5R partial, then a trail. That +1.5R distance, not the last hour’s price change, is the expected move. It has to clear twice the round-trip cost (pool fee both ways plus about 20 bps). A 3× test against the last hour was rejecting names whose planned target was already several times the fee. A score of 80 is a full 1% risk. A score of 70–79 is a probe at 0.25%, tagged in the log, so the paper book can measure that band. RISK-SOFT halves either size. A rug veto is never a probe. SOL, stables, and liquid-staking tokens are not candidates.
 
 ## Size
 

@@ -15,8 +15,21 @@ export function cleanSymbol(raw: string | undefined | null): string {
   return t || "???";
 }
 
+const MAJOR_SYMBOLS = new Set([
+  "SOL", "WSOL", "USDC", "USDT", "USD1", "PYUSD", "USDS", "UXD", "USDH",
+  "JITOSOL", "MSOL", "BSOL", "JUPSOL", "INF", "STSOL", "BONKSOL", "HSOL", "DSOL",
+  "LAINESOL", "SCNSOL", "VSOL", "HUBSOL", "PICOSOL", "CLOCKSOL", "JITO",
+  "WETH", "WBTC", "CBBTC", "TBTC",
+]);
+
 export function isMajorMint(mint: string): boolean {
   return mint === SOL_MINT || mint === USDC_MINT || mint === USDT_MINT;
+}
+
+/** Base-token majors: wrapped SOL, stables, LSTs, and wrapped BTC/ETH. */
+export function isMajorAsset(mint: string, symbol?: string | null): boolean {
+  if (isMajorMint(mint)) return true;
+  return MAJOR_SYMBOLS.has(cleanSymbol(symbol));
 }
 
 export type Settings = {

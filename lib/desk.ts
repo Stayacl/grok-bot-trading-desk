@@ -80,6 +80,7 @@ export type DeskPayload = {
   lastError: string | null;
   regime: "RISK-ON" | "RISK-SOFT" | "RISK-OFF" | "—";
   performance: Perf;
+  tiers: { probe: Perf; full: Perf };
 };
 
 function n(value: unknown): number {
@@ -131,6 +132,7 @@ export function emptyDesk(error: string): DeskPayload {
     lastError: error,
     regime: "—",
     performance: emptyPerf(),
+    tiers: { probe: emptyPerf(), full: emptyPerf() },
   };
 }
 
@@ -221,15 +223,31 @@ export async function loadDesk(): Promise<DeskPayload> {
     open: positions.map((item) => ({ cost: item.size, value: item.value })),
   });
   const feeSum = await query(`SELECT COALESCE(SUM(fees_usd), 0) AS v FROM trades`);
-  const sellQ = await query(`SELECT pnl_usd, size_usd, fees_usd, at FROM trades WHERE side = 'SELL' ORDER BY at DESC LIMIT 200`);
+  const sellQ = await query(`SELECT mint, pnl_usd, size_usd, fees_usd, at FROM trades WHERE side = 'SELL' ORDER BY at ASC LIMIT 400`);
+  const buyQ = await query(`SELECT mint, at, reason FROM trades WHERE side = 'BUY' ORDER BY at ASC LIMIT 400`);
   const resetAt = row.reset_at ? new Date(String(row.reset_at)).getTime() : 0;
+  const buysByMint = new Map<string, { at: number; probe: boolean }[]>();
+  for (const item of buyQ.rows) {
+    const mint = String(item.mint ?? "");
+    const list = buysByMint.get(mint) ?? [];
+    list.push({ at: new Date(String(item.at)).getTime(), probe: /probe/i.test(String(item.reason ?? "")) });
+    buysByMint.set(mint, list);
+  }
   const sellRows = sellQ.rows
-    .map((item) => ({
-      pnl: n(item.pnl_usd),
-      risk: Math.max(1, n(item.size_usd) * (settings.stopLossPct || 0.06)),
-      at: new Date(String(item.at)).getTime(),
-      fees: n(item.fees_usd),
-    }))
+    .map((item) => {
+      const at = new Date(String(item.at)).getTime();
+      const mint = String(item.mint ?? "");
+      const buys = buysByMint.get(mint) ?? [];
+      let probe = false;
+      for (const buy of buys) if (buy.at <= at) probe = buy.probe;
+      return {
+        pnl: n(item.pnl_usd),
+        risk: Math.max(1, n(item.size_usd) * (settings.stopLossPct || 0.06)),
+        at,
+        fees: n(item.fees_usd),
+        probe,
+      };
+    })
     .filter((item) => !resetAt || item.at >= resetAt);
   const statsQ = await query(
     `SELECT
@@ -401,5 +419,9 @@ export async function loadDesk(): Promise<DeskPayload> {
       startEquity: start,
       now,
     }),
+    tiers: {
+      probe: summarizePerformance({ sells: sellRows.filter((item) => item.probe), equity: equityCurve.map((point) => ({ equity: point.equity })), startEquity: start, now }),
+      full: summarizePerformance({ sells: sellRows.filter((item) => !item.probe), equity: equityCurve.map((point) => ({ equity: point.equity })), startEquity: start, now }),
+    },
   };
 }

@@ -4,18 +4,20 @@ export const HEAT_CAP = 0.06;
 export const DAILY_LOSS_CAP = 0.03;
 export const LOSS_COOLDOWN_MS = 6 * 3_600_000;
 export const MAX_BUYS_PER_DAY = 2;
-export const COST_MULTIPLE = 3;
+export const COST_MULTIPLE = 2;
 export const ATR_MULT = 2;
 export const MIN_SAMPLE = 30;
 
 export type Regime = "RISK-ON" | "RISK-OFF";
 export type RegimeMode = "on" | "soft" | "hard";
 
-/** Hard block only on a real hourly SOL drop. A quiet tape still allows a score of 80, at half size.
- *  A 70-point tier was tried in replay and lost money on the held-out window, so it is not used. */
-export function entryTier(score: number, mode: RegimeMode): { riskPct: number } | null {
-  if (mode === "hard" || score < 80) return null;
-  return { riskPct: mode === "soft" ? 0.005 : 0.01 };
+/** 80+ is a full 1% risk. 70–79 is a 0.25% probe so the paper book can measure that band live.
+ *  RISK-SOFT halves whichever tier applies. A hard SOL drop buys nothing. */
+export function entryTier(score: number, mode: RegimeMode): { riskPct: number; probe: boolean } | null {
+  if (mode === "hard" || score < 70) return null;
+  const probe = score < 80;
+  const base = probe ? 0.0025 : 0.01;
+  return { riskPct: mode === "soft" ? base / 2 : base, probe };
 }
 
 export function regimeFromChanges(changeH1: number | null, changeH6: number | null): Regime {

@@ -1,5 +1,5 @@
 import { feeFromPair } from "./costs";
-import { classifyRisk, cleanSymbol, createdAtMs, filterPair, isMajorMint, isPubkey, type Settings } from "./logic";
+import { classifyRisk, cleanSymbol, createdAtMs, filterPair, isMajorAsset, isMajorMint, isPubkey, type Settings } from "./logic";
 
 const DEX = "https://api.dexscreener.com";
 const RUG = "https://api.rugcheck.xyz/v1/tokens";
@@ -140,6 +140,7 @@ type RawPair = {
   chainId?: string;
   pairAddress?: string;
   baseToken?: { address?: string; symbol?: string; name?: string };
+  quoteToken?: { address?: string; symbol?: string; name?: string };
   priceUsd?: string;
   liquidity?: { usd?: number };
   pairCreatedAt?: number;
@@ -176,11 +177,12 @@ type SlimPair = {
 function slimPair(row: RawPair, allowMajor: boolean): SlimPair | null {
   if (row.chainId !== "solana") return null;
   const mint = row.baseToken?.address ?? "";
+  const symbol = row.baseToken?.symbol ?? "";
   if (!isPubkey(mint) || !isPubkey(row.pairAddress ?? "")) return null;
-  if (!allowMajor && isMajorMint(mint)) return null;
+  if (!allowMajor && isMajorAsset(mint, symbol)) return null;
   return {
     mint,
-    symbol: row.baseToken?.symbol ?? "",
+    symbol,
     name: (row.baseToken?.name ?? "").slice(0, 48),
     pairAddress: row.pairAddress ?? "",
     priceUsd: row.priceUsd,
@@ -269,7 +271,8 @@ function absorbGecko(payload: unknown, into: Map<string, SlimPair>) {
     const token = tokens.get(baseId);
     const mint = token?.address || baseId.replace(/^solana_/, "");
     const pairAddress = String(attrs.address ?? "");
-    if (!isPubkey(mint) || isMajorMint(mint) || !isPubkey(pairAddress)) continue;
+    const symbol = token?.symbol ?? String(attrs.name ?? "").split("/")[0];
+    if (!isPubkey(mint) || isMajorAsset(mint, symbol) || !isPubkey(pairAddress)) continue;
     const created = typeof attrs.pool_created_at === "string" ? Date.parse(attrs.pool_created_at) : Number.NaN;
     const change = (attrs.price_change_percentage ?? {}) as { m5?: string; h1?: string; h6?: string; h24?: string };
     const volume = (attrs.volume_usd ?? {}) as { m5?: string; h1?: string; h24?: string };
@@ -278,7 +281,7 @@ function absorbGecko(payload: unknown, into: Map<string, SlimPair>) {
       into,
       {
         mint,
-        symbol: token?.symbol ?? String(attrs.name ?? "").split("/")[0],
+        symbol,
         name: (token?.name ?? "").slice(0, 48),
         pairAddress,
         priceUsd: String(attrs.base_token_price_usd ?? ""),
@@ -322,8 +325,9 @@ function absorbJupiter(payload: unknown, mints: Set<string>) {
   if (!Array.isArray(payload)) return;
   for (const row of payload) {
     if (mints.size >= MAX_MINTS) return;
-    const mint = String((row as { id?: string }).id ?? "");
-    if (isPubkey(mint) && !isMajorMint(mint)) mints.add(mint);
+    const rec = row as { id?: string; symbol?: string };
+    const mint = String(rec.id ?? "");
+    if (isPubkey(mint) && !isMajorAsset(mint, rec.symbol)) mints.add(mint);
   }
 }
 
@@ -387,19 +391,33 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
   const failure = (error: unknown) => (error instanceof Error ? error.message : "erreur");
   const loaded = await loadOneSource(notes, failure);
   const merged = new Map<string, SlimPair>();
+  const keep = (pair: SlimPair) => {
+    if (isMajorAsset(pair.mint, pair.symbol)) return;
+    const prev = merged.get(pair.mint);
+    if (!prev || pair.liquidityUsd >= prev.liquidityUsd) {
+      merged.set(pair.mint, { ...pair, pairCreatedAt: pair.pairCreatedAt ?? prev?.pairCreatedAt ?? null });
+    } else if (prev.pairCreatedAt == null && pair.pairCreatedAt != null) prev.pairCreatedAt = pair.pairCreatedAt;
+  };
   if (pairCache && Date.now() - pairCache.at < CACHE_MS) {
-    for (const pair of pairCache.pairs) merged.set(pair.mint, pair);
+    for (const pair of pairCache.pairs) keep(pair);
   }
-  for (const pair of loaded) merged.set(pair.mint, pair);
-  const ranked = [...merged.values()].sort((a, b) => b.liquidityUsd - a.liquidityUsd).slice(0, 80);
-  if (ranked.length > 0) {
+  for (const pair of loaded) keep(pair);
+  const survivors = [...merged.values()].filter((pair) => filterPair({
+    liquidityUsd: pair.liquidityUsd,
+    createdAtMs: pair.pairCreatedAt,
+    now,
+    settings,
+  }).ok);
+  const ranked = survivors.sort((a, b) => b.liquidityUsd - a.liquidityUsd).slice(0, 80);
+  if (ranked.length > 0 || merged.size > 0) {
     const at = Date.now();
-    pairCache = { at, pairs: ranked };
+    pairCache = { at, pairs: ranked.length > 0 ? ranked : survivors };
     for (const pair of ranked) {
-      consider(best, pair, MAX_TRACKED);
+      consider(best, pair, 80);
       rememberMark(pair.mint, Number(pair.priceUsd), pair.pairAddress, at);
     }
     if (loaded.length === 0) notes.push(`cache ${ranked.length} paires`);
+    notes.push(`univers ${merged.size} hors majors · ${survivors.length} dans la fenêtre · ${ranked.length} gardés`);
   }
   const pairsSeen = best.size;
   if (pairsSeen === 0) {

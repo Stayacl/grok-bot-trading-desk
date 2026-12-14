@@ -154,7 +154,7 @@ function flow(input: ScoreInput): ScoreCheck {
     return { id: "flow", label: "FLOW", points: MAX.flow, max: MAX.flow, passed: true, reason: "volume confirms" };
   }
   if (alive && input.volumeH24 > 0) {
-    return { id: "flow", label: "FLOW", points: 12, max: MAX.flow, passed: true, reason: "buyers still present" };
+    return { id: "flow", label: "FLOW", points: 16, max: MAX.flow, passed: true, reason: "buyers still present" };
   }
   return { id: "flow", label: "FLOW", points: 4, max: MAX.flow, passed: false, reason: "no separate buyers" };
 }

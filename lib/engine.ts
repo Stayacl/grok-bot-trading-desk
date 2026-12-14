@@ -11,7 +11,7 @@ import {
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
 import { dumpPairCache, fetchAtrPct, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
-import { cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
+import { COST_MULTIPLE, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -376,17 +376,30 @@ async function maybeEnter(db: Db, settings: Settings) {
       await skip(db, symbol, again);
       continue;
     }
-    const move = Math.max(n(pick.change_h1), n(pick.change_m5)) / 100;
-    const feePct = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
-    if (!costGate(move, expectedRoundTripPct(feePct))) {
+    if (scored.veto || String(pick.verdict) === "BLOQUÉ") {
       openMints.delete(mint);
-      await skip(db, symbol, "move does not cover 3x costs");
+      await skip(db, symbol, `bloqué · ${scored.reason}`);
+      continue;
+    }
+    const feePct = pick.swap_fee_pct == null ? settings.defaultSwapFeePct : n(pick.swap_fee_pct);
+    const roundTrip = expectedRoundTripPct(feePct);
+    const atr = pick.pair_address ? await fetchAtrPct(String(pick.pair_address)) : null;
+    const stopPct = stopPercent(atr, settings.stopLossPct);
+    const target = 1.5 * stopPct;
+    if (!costGate(target, roundTrip)) {
+      openMints.delete(mint);
+      const atrText = atr == null ? "?" : `${(atr * 100).toFixed(1)}%`;
+      await skip(
+        db,
+        symbol,
+        `move ${(target * 100).toFixed(1)}% < ${COST_MULTIPLE}x cost ${(roundTrip * 100).toFixed(1)}% · atr ${atrText} · score ${scored.score}`,
+      );
       continue;
     }
     const tier = entryTier(scored.score, regime.mode);
     if (!tier) {
       openMints.delete(mint);
-      await skip(db, symbol, `score ${scored.score} · under 80`);
+      await skip(db, symbol, `score ${scored.score} · under 70`);
       continue;
     }
     if (!(n(pick.change_h1) > -2) && !(n(pick.change_h24) > 0)) {
@@ -398,8 +411,6 @@ async function maybeEnter(db: Db, settings: Settings) {
     const solPrice = (await fetchSolPrice()) ?? 0;
     const network = networkFeeUsd(solPrice, settings.baseFeeLamports, settings.priorityFeeLamports);
     const budget = settings.liveEnabled ? cash : Math.max(0, cash - network);
-    const atr = pick.pair_address ? await fetchAtrPct(String(pick.pair_address)) : null;
-    const stopPct = stopPercent(atr, settings.stopLossPct);
     const winners = sells.filter((row) => row.pnl > 0);
     const losers = sells.filter((row) => row.pnl <= 0);
     const sample = winners.length + losers.length >= 30
@@ -520,8 +531,9 @@ async function maybeEnter(db: Db, settings: Settings) {
   );
   await db.query(`UPDATE bot_state SET cash_usd = cash_usd - $1 WHERE id = 1`, [plan.cost]);
   const id = String(inserted.rows[0].id);
-  await recordTrade(db, { id, mode: "paper", mint, symbol } as PosRow, "BUY", plan.fill, plan.cost, null, "entrée papier", plan.fees.feeUsd, price);
-  await log(db, "BUY", `papier · fill ${plan.fill.toPrecision(4)} > mid ${price.toPrecision(4)} · ${describeFees(plan.fees)} · ${String(pick.verdict_reason ?? "")}`, {
+  const tag = tier.probe ? "probe" : "plein";
+  await recordTrade(db, { id, mode: "paper", mint, symbol } as PosRow, "BUY", plan.fill, plan.cost, null, `entrée papier · ${tag}`, plan.fees.feeUsd, price);
+  await log(db, "BUY", `papier · ${tag} · fill ${plan.fill.toPrecision(4)} > mid ${price.toPrecision(4)} · ${describeFees(plan.fees)} · ${String(pick.verdict_reason ?? "")}`, {
     symbol,
     size: plan.cost,
   });
