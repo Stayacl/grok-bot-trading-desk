@@ -10,6 +10,30 @@ export type FeeBreakdown = {
   fill: number;
 };
 
+/** Largest notional whose one-way impact is at most `cap`, using the quote's implied reserve or half the pool. */
+export function capNotionalForImpact(input: {
+  desired: number;
+  quoteNotional: number;
+  quoteImpact: number | null;
+  liquidityUsd: number;
+  cap?: number;
+}): { notional: number; impactPct: number } {
+  const cap = input.cap ?? 0.006;
+  let reserve: number | null = null;
+  if (input.quoteImpact != null && input.quoteImpact > 0 && input.quoteImpact < 0.95 && input.quoteNotional > 0) {
+    reserve = (input.quoteNotional * (1 - input.quoteImpact)) / input.quoteImpact;
+  } else if (input.liquidityUsd > 0) {
+    reserve = input.liquidityUsd / 2;
+  }
+  if (reserve == null || !(reserve > 0) || !(cap > 0) || !(cap < 1) || !(input.desired > 0)) {
+    return { notional: 0, impactPct: 1 };
+  }
+  const maxSize = (cap * reserve) / (1 - cap);
+  const notional = Math.round(Math.min(input.desired, Math.max(0, maxSize)) * 100) / 100;
+  const impactPct = notional > 0 ? notional / (reserve + notional) : cap;
+  return { notional, impactPct };
+}
+
 /** Constant-product impact against the quote-side reserve (half the pool). */
 export function impactFromLiquidity(sizeUsd: number, liquidityUsd: number): number {
   if (!(sizeUsd > 0)) return 0;
@@ -228,8 +252,11 @@ export function notionalForRisk(input: {
   if (best < 1) return { notional: 0, stopPct, lossUsd: 0 };
   const notional = Math.round(best * 100) / 100;
   const final = lossIfStopped({ ...input, notional, stopPct });
-  if (!final || final.loss > input.riskUsd + 0.01) return { notional: 0, stopPct, lossUsd: 0 };
-  return { notional, stopPct, lossUsd: final.loss };
+  if (final && final.loss <= input.riskUsd + 0.01) return { notional, stopPct, lossUsd: final.loss };
+  const fallback = Math.floor((best - 0.05) * 100) / 100;
+  const again = fallback >= 1 ? lossIfStopped({ ...input, notional: fallback, stopPct }) : null;
+  if (!again || again.loss > input.riskUsd + 0.01) return { notional: 0, stopPct, lossUsd: 0 };
+  return { notional: fallback, stopPct, lossUsd: again.loss };
 }
 
 /** Largest notional that stays within 2% of pool liquidity and still clears slippage and round-trip caps. */

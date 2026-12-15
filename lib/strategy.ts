@@ -5,6 +5,8 @@ export const DAILY_LOSS_CAP = 0.03;
 export const LOSS_COOLDOWN_MS = 24 * 3_600_000;
 export const GAP_MIN_LIQUIDITY = 40_000;
 export const GAP_MAX_IMPACT = 0.006;
+/** Below this, a 0.6% impact plus the pool fee leaves too little of a +1.5R target to learn from. */
+export const GAP_MIN_NOTIONAL = 25;
 export const GAP_WICK_MULT = 0.75;
 export const GAP_MIN_TXNS = 20;
 export const MAX_BUYS_PER_DAY = 2;
@@ -139,7 +141,6 @@ export function reentryBlocked(input: {
 /** Skip a buy that is likely to gap through its stop. Unknown wick or trade counts do not pass the check. */
 export function gapEntryBlock(input: {
   liquidityUsd: number;
-  impactPct: number;
   wickPct: number | null;
   stopPct: number;
   buysH1: number | null;
@@ -147,9 +148,6 @@ export function gapEntryBlock(input: {
 }): string | null {
   if (!(input.liquidityUsd >= GAP_MIN_LIQUIDITY)) {
     return `liq $${Math.round(input.liquidityUsd / 1000)}k < $${GAP_MIN_LIQUIDITY / 1000}k`;
-  }
-  if (!(input.impactPct >= 0) || input.impactPct > GAP_MAX_IMPACT + 1e-12) {
-    return `impact ${(input.impactPct * 100).toFixed(2)}% > ${(GAP_MAX_IMPACT * 100).toFixed(1)}%`;
   }
   if (input.wickPct != null && input.stopPct > 0 && input.wickPct > input.stopPct * GAP_WICK_MULT + 1e-12) {
     return `range ${(input.wickPct * 100).toFixed(1)}% > ${(GAP_WICK_MULT * input.stopPct * 100).toFixed(1)}% stop`;

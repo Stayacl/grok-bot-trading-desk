@@ -50,7 +50,7 @@ On top of the score:
 - SOL regime must be risk-on.
 - The recent move must be at least 3× the round trip (pool fee both ways plus the slippage budget).
 - After a losing exit, that mint is blocked for 24 hours.
-- A buy also needs at least $40k of liquidity, entry impact of 0.6% or less, an hourly tape with at least 20 trades on both sides, and no 5-minute bar in the last hour whose range is more than 75% of the stop. A quote that gaps through the stop still fills at that quote.
+- A buy also needs at least $40k of liquidity, an hourly tape with at least 20 trades on both sides, and no 5-minute bar in the last hour whose range is more than 75% of the stop. If the quote or the pool depth implies more than 0.6% impact, the size is cut until impact is 0.6%. A cut that lands under $25 is skipped: that is about the point where a +1.5R target on a 6% stop is only a couple of dollars, smaller than the noise in a paper fill. A quote that gaps through the stop still fills at that quote.
 - At most two buys of the same mint on the same UTC day, and only buys taken after this rule set went live. Yesterday’s fills do not use up today’s entries.
 - Heat and the daily loss limit can veto the order even when the score passes.
 

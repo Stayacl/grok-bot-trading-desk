@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { notionalForRisk, planEntry, planExit } from "./costs";
+import { capNotionalForImpact, notionalForRisk, planEntry, planExit } from "./costs";
 import {
   atrPercent,
   cappedRiskPct,
@@ -87,25 +87,29 @@ test("a stop seven hours ago still blocks the mint", () => {
 
 test("a thin pool or a wick inside the stop is refused", () => {
   assert.match(
-    gapEntryBlock({ liquidityUsd: 22_000, impactPct: 0.004, wickPct: 0.02, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
+    gapEntryBlock({ liquidityUsd: 22_000, wickPct: 0.02, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
     /liq/,
   );
   assert.match(
-    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.012, wickPct: 0.02, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
-    /impact/,
-  );
-  assert.match(
-    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.004, wickPct: 0.07, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
+    gapEntryBlock({ liquidityUsd: 80_000, wickPct: 0.07, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
     /range/,
   );
   assert.match(
-    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.004, wickPct: 0.02, stopPct: 0.08, buysH1: 4, sellsH1: 3 }) ?? "",
+    gapEntryBlock({ liquidityUsd: 80_000, wickPct: 0.02, stopPct: 0.08, buysH1: 4, sellsH1: 3 }) ?? "",
     /thin/,
   );
   assert.equal(
-    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.004, wickPct: 0.04, stopPct: 0.08, buysH1: 30, sellsH1: 22 }),
+    gapEntryBlock({ liquidityUsd: 80_000, wickPct: 0.04, stopPct: 0.08, buysH1: 30, sellsH1: 22 }),
     null,
   );
+});
+
+test("a 2% quote is resized so the impact is 0.6%", () => {
+  const capped = capNotionalForImpact({ desired: 200, quoteNotional: 200, quoteImpact: 0.02, liquidityUsd: 80_000 });
+  assert.ok(capped.notional > 50 && capped.notional < 65, `notional ${capped.notional}`);
+  assert.ok(capped.impactPct <= 0.006 + 1e-6);
+  const already = capNotionalForImpact({ desired: 40, quoteNotional: 200, quoteImpact: 0.004, liquidityUsd: 80_000 });
+  assert.equal(already.notional, 40);
 });
 
 test("a 5-minute wick larger than the stop is the skip signal", () => {

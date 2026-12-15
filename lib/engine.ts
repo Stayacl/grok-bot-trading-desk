@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { query, withLock, type Db } from "./db";
-import { describeFees, impactFromLiquidity, networkFeeUsd, notionalForRisk, planEntry, planExit } from "./costs";
+import { capNotionalForImpact, describeFees, networkFeeUsd, notionalForRisk, planEntry, planExit, roundTripCostPct } from "./costs";
 import {
   applySell,
   gapThroughStop,
@@ -12,7 +12,7 @@ import {
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
 import { dumpPairCache, fetchCandleRisk, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
-import { COST_MULTIPLE, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, gapEntryBlock, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
+import { COST_MULTIPLE, GAP_MIN_NOTIONAL, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, gapEntryBlock, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -464,24 +464,10 @@ async function maybeEnter(db: Db, settings: Settings) {
       swapFeePct: swapFee,
       platformFeePct: settings.platformFeePct,
       networkFeeUsd: network,
-      impactPct: preview?.impactPct ?? null,
+      impactPct: null,
       slippageCap: settings.slippageBps / 10_000,
       maxRoundTripPct: settings.maxRoundTripPct,
     });
-    const impactPct = preview?.impactPct ?? impactFromLiquidity(sized.notional, liquidity);
-    const gap = gapEntryBlock({
-      liquidityUsd: liquidity,
-      impactPct,
-      wickPct: candle.wickPct,
-      stopPct: sized.stopPct,
-      buysH1: pick.buys_h1 == null ? null : n(pick.buys_h1),
-      sellsH1: pick.sells_h1 == null ? null : n(pick.sells_h1),
-    });
-    if (gap) {
-      openMints.delete(mint);
-      await skip(db, symbol, gap);
-      continue;
-    }
     if (!(sized.notional > 0)) {
       const probe = planEntry({
         mid: price,
@@ -497,20 +483,57 @@ async function maybeEnter(db: Db, settings: Settings) {
       await skip(db, symbol, probe.ok ? "impact too high" : skipReason(probe.reason), guess);
       continue;
     }
+    const capped = capNotionalForImpact({
+      desired: sized.notional,
+      quoteNotional: guess,
+      quoteImpact: preview?.impactPct ?? null,
+      liquidityUsd: liquidity,
+    });
+    const cappedRoundTrip = roundTripCostPct({
+      impactPct: capped.impactPct,
+      swapFeePct: swapFee,
+      platformFeePct: settings.platformFeePct,
+      networkFeeUsd: network,
+      notionalUsd: Math.max(capped.notional, 1),
+    });
+    if (!(capped.notional >= GAP_MIN_NOTIONAL) || !costGate(1.5 * sized.stopPct, cappedRoundTrip)) {
+      openMints.delete(mint);
+      await skip(db, symbol, `impact: taille min ${capped.notional.toFixed(0)}$ < ${GAP_MIN_NOTIONAL}$`);
+      continue;
+    }
+    const gap = gapEntryBlock({
+      liquidityUsd: liquidity,
+      wickPct: candle.wickPct,
+      stopPct: sized.stopPct,
+      buysH1: pick.buys_h1 == null ? null : n(pick.buys_h1),
+      sellsH1: pick.sells_h1 == null ? null : n(pick.sells_h1),
+    });
+    if (gap) {
+      openMints.delete(mint);
+      await skip(db, symbol, gap);
+      continue;
+    }
+    const tradedLoss = sized.lossUsd * (capped.notional / sized.notional);
     const openHeat = heatUsd(rows.map((row) => ({ size: row.cost_left, entry: row.entry_price, stop: row.initial_stop ?? row.stop_price })));
-    if (!heatAllows(equity, openHeat, sized.lossUsd)) {
+    if (!heatAllows(equity, openHeat, tradedLoss)) {
       openMints.delete(mint);
       await skip(db, symbol, "portfolio heat");
       continue;
     }
+    if (capped.notional + 0.01 < sized.notional) {
+      await log(db, "SIZE", `taille réduite ${sized.notional.toFixed(0)}$ -> ${capped.notional.toFixed(0)}$ pour impact 0.6%`, {
+        symbol,
+        size: capped.notional,
+      });
+    }
     const plan = planEntry({
       mid: price,
-      notionalUsd: sized.notional,
+      notionalUsd: capped.notional,
       liquidityUsd: liquidity,
       swapFeePct: swapFee,
       platformFeePct: settings.platformFeePct,
       networkFeeUsd: network,
-      impactPct: preview?.impactPct ?? null,
+      impactPct: capped.impactPct,
       slippageCap: settings.slippageBps / 10_000,
       maxRoundTripPct: settings.maxRoundTripPct,
     });
@@ -575,7 +598,7 @@ async function maybeEnter(db: Db, settings: Settings) {
   const id = String(inserted.rows[0].id);
   const tag = tier.probe ? "probe" : "plein";
   await recordTrade(db, { id, mode: "paper", mint, symbol } as PosRow, "BUY", plan.fill, plan.cost, null, `entrée papier · ${tag}`, plan.fees.feeUsd, price);
-  await log(db, "BUY", `papier · ${tag} · fill ${plan.fill.toPrecision(4)} > mid ${price.toPrecision(4)} · stop ${(sized.stopPct * 100).toFixed(1)}% sous le fill · risque $${sized.lossUsd.toFixed(2)} · ${describeFees(plan.fees)} · ${String(pick.verdict_reason ?? "")}`, {
+  await log(db, "BUY", `papier · ${tag} · fill ${plan.fill.toPrecision(4)} > mid ${price.toPrecision(4)} · stop ${(sized.stopPct * 100).toFixed(1)}% sous le fill · risque $${tradedLoss.toFixed(2)} · ${describeFees(plan.fees)} · ${String(pick.verdict_reason ?? "")}`, {
     symbol,
     size: plan.cost,
   });

@@ -31,7 +31,7 @@ async function paperScenario(): Promise<void> {
     TRUNCATE positions, trades, logs, pending_orders, candidates, equity_points, price_ticks RESTART IDENTITY
   `);
   await query(`
-    UPDATE bot_state SET cash_usd = 30, last_scan_at = NULL, last_price_at = NULL, scanning = false,
+    UPDATE bot_state SET cash_usd = 10000, last_scan_at = NULL, last_price_at = NULL, scanning = false,
       pairs_scanned = 0, eligible = 0, validated = 0, blocked = 0, sentiment = 0, fresh_memes = 0,
       last_error = NULL, wallet_address = NULL, sol_balance = NULL, usdc_balance = NULL
     WHERE id = 1
@@ -94,7 +94,7 @@ async function paperScenario(): Promise<void> {
     assert.ok(Number(open.rows[0].entry_price) > Number(open.rows[0].entry_mid));
     assert.ok(Number(open.rows[0].fees_usd) > 0);
     const cash = await query(`SELECT cash_usd FROM bot_state WHERE id = 1`);
-    assert.ok(Number(cash.rows[0].cash_usd) < 30);
+    assert.ok(Number(cash.rows[0].cash_usd) < 10_000);
     await runCycle(db, { fullScan: true });
     const once = await query(`SELECT id FROM positions WHERE status = 'open' AND mint = $1`, [MINT]);
     assert.equal(once.rowCount, 1);
