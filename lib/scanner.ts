@@ -53,6 +53,9 @@ const SOURCES: Source[] = [
 
 let sourceCursor = 0;
 const sourceQuietUntil = new Map<string, number>();
+const rugCache = new Map<string, { at: number; report: Record<string, unknown> }>();
+let rugQuietUntil = 0;
+const RUG_TTL_MS = 20 * 60_000;
 let pairCache: { at: number; pairs: SlimPair[] } | null = null;
 const markCache = new Map<string, { price: number; pair: string; at: number }>();
 
@@ -233,6 +236,37 @@ function absorb(payload: unknown, into: Map<string, SlimPair>, allowMajor: boole
   }
 }
 
+function poolAccounts(markets: unknown): Set<string> {
+  const ids = new Set<string>();
+  if (!Array.isArray(markets)) return ids;
+  for (const market of markets) {
+    if (typeof market !== "object" || market === null) continue;
+    const row = market as { pubkey?: string; mintLP?: string };
+    if (row.pubkey) ids.add(row.pubkey);
+    if (row.mintLP) ids.add(row.mintLP);
+  }
+  return ids;
+}
+
+function holderConcentration(holders: unknown, markets: unknown): { top: number | null; insider: number } {
+  if (!Array.isArray(holders) || holders.length === 0) return { top: null, insider: 0 };
+  const pools = poolAccounts(markets);
+  let top = 0;
+  let insider = 0;
+  let saw = false;
+  for (const holder of holders.slice(0, 16)) {
+    if (typeof holder !== "object" || holder === null) continue;
+    const row = holder as { pct?: number; insider?: boolean; address?: string; owner?: string };
+    if ((row.address && pools.has(row.address)) || (row.owner && pools.has(row.owner))) continue;
+    const pct = Number(row.pct ?? 0);
+    if (!(pct > 0)) continue;
+    saw = true;
+    if (pct > top) top = pct;
+    if (row.insider) insider += pct;
+  }
+  return { top: saw ? top : null, insider };
+}
+
 function mainLpLockedPct(markets: unknown): number | null {
   if (!Array.isArray(markets)) return null;
   let bestUsd = -1;
@@ -377,7 +411,7 @@ export function dumpPairCache(): string {
   return JSON.stringify((pairCache?.pairs ?? []).slice(0, 80));
 }
 
-export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 8): Promise<{
+export async function scanMarket(settings: Settings, now = Date.now(), rugBudget = 12): Promise<{
   pairsSeen: number;
   eligible: number;
   validated: number;
@@ -465,47 +499,68 @@ export async function scanMarket(settings: Settings, now = Date.now(), rugBudget
 
   const eligibleRows = drafted.filter((row) => row.verdict !== "IGNORÉ");
   eligibleRows.sort((a, b) => b.changeH1 - a.changeH1 || b.liquidityUsd - a.liquidityUsd);
-  const toCheck = eligibleRows.slice(0, rugBudget);
-
-  for (const row of toCheck) {
+  const applyRug = (row: ScannedPair, report: Record<string, unknown>) => {
+    const markets = Array.isArray(report.markets) ? report.markets.slice(0, 8) : report.markets;
+    const holders = holderConcentration(report.topHolders, markets);
+    const token = (report.token ?? {}) as { decimals?: number };
+    const risks = Array.isArray(report.risks) ? report.risks.slice(0, 16) : [];
+    const danger = risks
+      .filter((risk) => typeof risk === "object" && risk !== null && (risk as { level?: string }).level === "danger")
+      .map((risk) => String((risk as { name?: string }).name ?? "risque danger"));
+    const score = typeof report.score_normalised === "number" ? report.score_normalised : null;
+    const lp = mainLpLockedPct(markets);
+    const classified = classifyRisk({
+      mintAuthority: typeof report.mintAuthority === "string" ? report.mintAuthority : null,
+      freezeAuthority: typeof report.freezeAuthority === "string" ? report.freezeAuthority : null,
+      rugged: report.rugged === true,
+      scoreNormalised: score,
+      lpLockedPct: lp,
+      topHolderPct: holders.top,
+      insiderHolderPct: holders.insider,
+      dangerRisks: danger,
+    });
+    row.verdict = classified.verdict;
+    row.reason = classified.reason;
+    row.rugScore = score;
+    row.lpLockedPct = lp;
+    row.topHolderPct = holders.top;
+    row.decimals = typeof token.decimals === "number" ? token.decimals : null;
+  };
+  let rugCached = 0;
+  for (const row of eligibleRows) {
+    const hit = rugCache.get(row.mint);
+    if (!hit || Date.now() - hit.at > RUG_TTL_MS) continue;
+    applyRug(row, hit.report);
+    rugCached += 1;
+  }
+  const rugQueue = eligibleRows
+    .filter((row) => row.reason === "en attente RugCheck")
+    .sort((a, b) => b.liquidityUsd - a.liquidityUsd)
+    .slice(0, rugBudget);
+  let rugFetched = 0;
+  let rugFailed = 0;
+  for (const row of rugQueue) {
+    if (Date.now() < rugQuietUntil) {
+      row.reason = "RugCheck indisponible (limite de débit)";
+      rugFailed += 1;
+      continue;
+    }
     try {
-      const report = (await getJson(`${RUG}/${row.mint}/report`, 12_000)) as Record<string, unknown>;
-      const holders = Array.isArray(report.topHolders) ? report.topHolders.slice(0, 16) : [];
-      let top = 0;
-      let insider = 0;
-      for (const holder of holders) {
-        if (typeof holder !== "object" || holder === null) continue;
-        const pct = Number((holder as { pct?: number }).pct ?? 0);
-        if (pct > top) top = pct;
-        if ((holder as { insider?: boolean }).insider) insider += pct;
-      }
-      const token = (report.token ?? {}) as { decimals?: number };
-      const risks = Array.isArray(report.risks) ? report.risks.slice(0, 16) : [];
-      const markets = Array.isArray(report.markets) ? report.markets.slice(0, 8) : report.markets;
-      const danger = risks
-        .filter((risk) => typeof risk === "object" && risk !== null && (risk as { level?: string }).level === "danger")
-        .map((risk) => String((risk as { name?: string }).name ?? "risque danger"));
-      const classified = classifyRisk({
-        mintAuthority: typeof report.mintAuthority === "string" ? report.mintAuthority : null,
-        freezeAuthority: typeof report.freezeAuthority === "string" ? report.freezeAuthority : null,
-        rugged: report.rugged === true,
-        scoreNormalised: typeof report.score_normalised === "number" ? report.score_normalised : null,
-        lpLockedPct: mainLpLockedPct(markets),
-        topHolderPct: holders.length ? top : null,
-        insiderHolderPct: insider,
-        dangerRisks: danger,
-      });
-      row.verdict = classified.verdict;
-      row.reason = classified.reason;
-      row.rugScore = typeof report.score_normalised === "number" ? report.score_normalised : null;
-      row.lpLockedPct = mainLpLockedPct(markets);
-      row.topHolderPct = holders.length ? top : null;
-      row.decimals = typeof token.decimals === "number" ? token.decimals : null;
+      const report = (await getJson(`${RUG}/${row.mint}/report`, 8_000, 1)) as Record<string, unknown>;
+      rugCache.set(row.mint, { at: Date.now(), report });
+      applyRug(row, report);
+      rugFetched += 1;
+      await pause(200);
     } catch (error) {
+      const message = error instanceof Error ? error.message : "erreur";
+      if (message.includes("limite de débit")) rugQuietUntil = Date.now() + 45_000;
       row.verdict = "PRUDENCE";
-      row.reason = `RugCheck indisponible (${error instanceof Error ? error.message : "erreur"})`;
+      row.reason = `RugCheck indisponible (${message})`;
+      rugFailed += 1;
     }
   }
+  const rugKnown = eligibleRows.filter((row) => row.rugScore != null || row.lpLockedPct != null || row.topHolderPct != null).length;
+  notes.push(`rugcheck ${rugKnown}/${eligibleRows.length} avec données · ${rugCached} cache · ${rugFetched} nouveaux · ${rugFailed} échecs`);
 
   const rejected = new Map<string, number>();
   for (const row of drafted) {
@@ -780,7 +835,7 @@ export async function fetchCandleRisk(pair: string): Promise<{ atrPct: number | 
   const bars = await fetchMinuteBars(pair);
   if (!bars) return { atrPct: null, wickPct: null };
   const { atrPercent, recentWickPct } = await import("./strategy");
-  return { atrPct: atrPercent(bars), wickPct: recentWickPct(bars) };
+  return { atrPct: atrPercent(bars), wickPct: recentWickPct(bars, 12) };
 }
 
 export async function fetchSolPrice(): Promise<number | null> {

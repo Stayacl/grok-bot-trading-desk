@@ -49,7 +49,8 @@ On top of the score:
 
 - SOL regime must be risk-on.
 - The recent move must be at least 3× the round trip (pool fee both ways plus the slippage budget).
-- After a losing exit, that mint is blocked for 6 hours.
+- After a losing exit, that mint is blocked for 24 hours.
+- A buy also needs at least $40k of liquidity, entry impact of 0.6% or less, an hourly tape with at least 20 trades on both sides, and no 5-minute bar in the last hour whose range is more than 75% of the stop. A quote that gaps through the stop still fills at that quote.
 - At most two buys of the same mint on the same UTC day, and only buys taken after this rule set went live. Yesterday’s fills do not use up today’s entries.
 - Heat and the daily loss limit can veto the order even when the score passes.
 
@@ -59,7 +60,7 @@ What production Solana bots actually filter, from public writeups: revoked mint 
 
 ## Reset
 
-Nothing in this change rewrites cash or open positions. `book_version` stays where it is. Settings include `reset_book`, default off. Turning it on in Réglages closes open paper positions, sets cash and starting equity back to $10,000, stamps `reset_at`, and sets `book_version` to 3. Performance figures after that stamp ignore the earlier trades.
+The first boot of strategy version 3 closes open paper positions, sets cash and starting equity back to $10,000, stamps `reset_at`, and raises the liquidity floor to $40k. It runs once. Settings still include `reset_book`, default off, for a later manual reset from Réglages. Performance figures after `reset_at` ignore the earlier trades.
 
 ## Replay
 
@@ -75,6 +76,8 @@ A later pass checked whether a quieter SOL tape and slightly weaker entries woul
 | test | soft regime, weaker bars | 26 | 75 | 38.5% | 0.42 | 4.5% | −3.3% | stop 16, partial 5, trail 5 |
 
 More trades did not help. The train window is still a loss either way. The test window goes from a small gain to a loss, and the profit factor falls from 1.53 to 0.42, because the extra entries are mostly stop-outs. A score of 70 is therefore not a buy. What did change in production is the universe and the hard off-switch: a flat SOL hour no longer blocks an 80, it only halves size, and a block requires an hourly SOL drop of 3% or more.
+
+The same 19-pool test slice, still with fills near the stop rather than through it, is too small to price gap slippage. Refusing pools under $40k and any of the last 12 five-minute bars whose range exceeds 75% of the stop, and blocking a mint for 24h after a loss, cuts that slice from 26 trades (profit factor 0.42, −3.3%) to 4 trades (profit factor 1.52, +0.3%). Raising the floor to $60k and the range cap to 60% of the stop leaves one losing trade. Four trades are not a proof. They are why the live rule is the $40k / 75% version and not the tighter one. The candle sim still cannot see a 14% gap through a stop.
 
 Live source counts, not this replay, are why the age window moved. On 14 Dec 2026, DexScreener’s latest profiles were mostly under an hour old (14 of 19 under 1h, median 0.7h) and almost all under $2k of liquidity. GeckoTerminal trending pools were liquid (20 of 20 at or above $20k) but old (11 of 20 older than 7 days, median about 47 days). The scan kept the deepest pools first, so a full pass could be 36 names and 0 inside 1 hour–7 days. The window is now 30 minutes to 14 days and $20k, which is where TWO-like names and the liquid half of that trending page actually sit. Timestamps below 1e12 are treated as seconds. A missing creation time no longer overwrites a known one.
 

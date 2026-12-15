@@ -84,8 +84,15 @@ async function main() {
     for (const trade of trades) counts[trade.reason] = (counts[trade.reason] ?? 0) + 1;
     return counts;
   };
-  const report = (label: string, start: number, end: number, wider: boolean) => {
-    const run = replay({ pools: series, sol, from: start, to: end, mode: "new", timers: false, wider });
+  const report = (
+    label: string,
+    start: number,
+    end: number,
+    wider: boolean,
+    gap?: { minLiquidity: number; rangeVsStop: number; window: number },
+    cooldownMs?: number,
+  ) => {
+    const run = replay({ pools: series, sol, from: start, to: end, mode: "new", timers: false, wider, gap, cooldownMs });
     const days = Math.max(1 / 24, (end - start) / 86_400_000);
     const stats = summarizePerformance({
       sells: run.trades.map((trade) => ({ pnl: trade.pnl, risk: Math.max(0.01, trade.risk), at: trade.at })),
@@ -125,6 +132,11 @@ async function main() {
       wider: report("soft regime + more entries", cut, to, true),
     },
     note: "Same 5-minute candles and 0.6% per-side cost. Neither side uses a time exit. Current blocks entries unless SOL is above its short average. Wider blocks only when the SOL hour is under -3%, otherwise halves size, and lets a slightly weaker bar through as a stand-in for a 70 score. This is not the live age filter. Rug checks are absent. Parameters were not refit.",
+    gap: {
+      before: report("wider, 6h cooldown, no gap filter", cut, to, true),
+      liq40: report("wider, 24h cooldown, liq $40k, bar range > 0.75× stop", cut, to, true, { minLiquidity: 40_000, rangeVsStop: 0.75, window: 12 }, 24 * 3_600_000),
+      liq60: report("wider, 24h cooldown, liq $60k, bar range > 0.6× stop", cut, to, true, { minLiquidity: 60_000, rangeVsStop: 0.6, window: 12 }, 24 * 3_600_000),
+    },
   };
   writeFileSync("/tmp/backtest-report.json", JSON.stringify(table, null, 2));
   console.log(JSON.stringify(table, null, 2));

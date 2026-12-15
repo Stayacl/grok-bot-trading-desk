@@ -142,6 +142,20 @@ async function applyStrategy(db: Sql): Promise<void> {
       `UPDATE settings SET min_age_hours = 0.5, max_age_days = 14, min_liquidity_usd = 20000, buy_score_min = 80, strategy_version = 2 WHERE id = 1`,
     );
     console.log("[tick] universe 30m–14d · liq $20k · score 80");
+    version = 2;
+  }
+  if (version < 3) {
+    const amount = startEquityUsd();
+    await db.query(`UPDATE positions SET status = 'closed', close_reason = 'book reset' WHERE status = 'open'`);
+    await db.query(
+      `UPDATE bot_state SET cash_usd = $1, book_version = 3, reset_at = now(), strategy_since = now() WHERE id = 1`,
+      [amount],
+    );
+    await db.query(
+      `UPDATE settings SET starting_equity_usd = $1, capital_cap_usd = $1, min_liquidity_usd = 40000, strategy_version = 3, reset_book = false WHERE id = 1`,
+      [amount],
+    );
+    console.log(`[tick] paper book reset to ${amount} · gap filters`);
   }
 }
 

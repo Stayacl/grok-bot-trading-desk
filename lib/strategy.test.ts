@@ -7,6 +7,7 @@ import {
   costGate,
   dailyLossHit,
   entryTier,
+  gapEntryBlock,
   heatAllows,
   reentryBlocked,
   regimeFromChanges,
@@ -72,6 +73,41 @@ test("a stop-out including both-way fees stays inside the risk budget", () => {
   assert.ok(-exit.pnl <= 12.43 + 0.01);
 });
 
+test("a stop seven hours ago still blocks the mint", () => {
+  const now = Date.parse("2026-12-14T18:00:00Z");
+  assert.equal(
+    reentryBlocked({ mint: "A", sells: [{ mint: "A", pnl: -10, at: now - 7 * 3_600_000 }], buys: [], now }),
+    "stop-out blocks this mint for 24h",
+  );
+  assert.equal(
+    reentryBlocked({ mint: "A", sells: [{ mint: "A", pnl: -10, at: now - 25 * 3_600_000 }], buys: [], now }),
+    null,
+  );
+});
+
+test("a thin pool or a wick inside the stop is refused", () => {
+  assert.match(
+    gapEntryBlock({ liquidityUsd: 22_000, impactPct: 0.004, wickPct: 0.02, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
+    /liq/,
+  );
+  assert.match(
+    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.012, wickPct: 0.02, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
+    /impact/,
+  );
+  assert.match(
+    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.004, wickPct: 0.07, stopPct: 0.08, buysH1: 40, sellsH1: 30 }) ?? "",
+    /range/,
+  );
+  assert.match(
+    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.004, wickPct: 0.02, stopPct: 0.08, buysH1: 4, sellsH1: 3 }) ?? "",
+    /thin/,
+  );
+  assert.equal(
+    gapEntryBlock({ liquidityUsd: 80_000, impactPct: 0.004, wickPct: 0.04, stopPct: 0.08, buysH1: 30, sellsH1: 22 }),
+    null,
+  );
+});
+
 test("a 5-minute wick larger than the stop is the skip signal", () => {
   const bars = [
     { h: 1, l: 0.97, c: 0.99 },
@@ -107,7 +143,7 @@ test("a loss blocks the same mint for six hours and a second re-entry is refused
   const now = Date.parse("2026-12-13T15:00:00Z");
   assert.equal(
     reentryBlocked({ mint: "A", sells: [{ mint: "A", pnl: -10, at: now - 3_600_000 }], buys: [], now }),
-    "cooldown 6h after loss",
+    "stop-out blocks this mint for 24h",
   );
   assert.equal(
     reentryBlocked({

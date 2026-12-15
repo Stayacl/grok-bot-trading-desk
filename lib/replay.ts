@@ -42,9 +42,14 @@ export function replay(input: {
   /** Wider entries: block only on a -3% SOL hour, otherwise halve size when SOL is under its average. */
   wider?: boolean;
   equity0?: number;
+  /** Skip thin pools and bars whose range is large versus the stop. Default cooldown stays 6h. */
+  gap?: { minLiquidity: number; rangeVsStop: number; window: number };
+  cooldownMs?: number;
 }): { trades: ReplayTrade[]; equity: number; maxDrawdown: number } {
   const timers = input.timers ?? true;
   const equity0 = input.equity0 ?? 10_000;
+  const cooldownMs = input.cooldownMs ?? 6 * 3_600_000;
+  const poolLiquidity = new Map(input.pools.map((pool) => [pool.id, pool.liquidity]));
   let cash = equity0;
   let peak = equity0;
   let maxDd = 0;
@@ -133,12 +138,20 @@ export function replay(input: {
         const expected = Math.max(ret, (range ?? 0) / event.bar.c);
         if (expected < 0.012 * 3) continue;
         const lossAt = lastLoss.get(event.id) ?? 0;
-        if (t - lossAt < 6 * 3_600_000) continue;
+        if (t - lossAt < cooldownMs) continue;
         const recent = (buys.get(event.id) ?? []).filter((at) => t - at < 86_400_000);
         if (recent.length >= 2) continue;
       }
       const equity = cash;
       const stopPct = input.mode === "old" ? 0.08 : Math.min(0.18, Math.max(0.03, 2 * ((range ?? event.bar.c * 0.03) / event.bar.c)));
+      if (input.mode === "new" && input.gap) {
+        const liq = poolLiquidity.get(event.id) ?? 0;
+        if (liq < input.gap.minLiquidity) continue;
+        const slice = event.bars.slice(Math.max(0, event.index - input.gap.window + 1), event.index + 1);
+        let worst = 0;
+        for (const bar of slice) if (bar.h > 0) worst = Math.max(worst, (bar.h - bar.l) / bar.h);
+        if (worst > input.gap.rangeVsStop * stopPct) continue;
+      }
       const riskBudget = input.mode === "old" ? equity * 0.02 : equity * 0.01;
       let size = input.mode === "old" ? Math.min(equity * 0.02, cash) : Math.min(riskBudget / stopPct, equity * 0.05, cash);
       if (input.wider && soft) size *= 0.5;

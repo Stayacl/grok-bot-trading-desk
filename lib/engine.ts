@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { query, withLock, type Db } from "./db";
-import { describeFees, networkFeeUsd, notionalForRisk, planEntry, planExit } from "./costs";
+import { describeFees, impactFromLiquidity, networkFeeUsd, notionalForRisk, planEntry, planExit } from "./costs";
 import {
   applySell,
   gapThroughStop,
@@ -12,7 +12,7 @@ import {
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
 import { dumpPairCache, fetchCandleRisk, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
-import { COST_MULTIPLE, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
+import { COST_MULTIPLE, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, gapEntryBlock, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -468,9 +468,18 @@ async function maybeEnter(db: Db, settings: Settings) {
       slippageCap: settings.slippageBps / 10_000,
       maxRoundTripPct: settings.maxRoundTripPct,
     });
-    if (candle.wickPct != null && candle.wickPct > sized.stopPct + 1e-9) {
+    const impactPct = preview?.impactPct ?? impactFromLiquidity(sized.notional, liquidity);
+    const gap = gapEntryBlock({
+      liquidityUsd: liquidity,
+      impactPct,
+      wickPct: candle.wickPct,
+      stopPct: sized.stopPct,
+      buysH1: pick.buys_h1 == null ? null : n(pick.buys_h1),
+      sellsH1: pick.sells_h1 == null ? null : n(pick.sells_h1),
+    });
+    if (gap) {
       openMints.delete(mint);
-      await skip(db, symbol, `wick ${(candle.wickPct * 100).toFixed(1)}% > stop ${(sized.stopPct * 100).toFixed(1)}%`);
+      await skip(db, symbol, gap);
       continue;
     }
     if (!(sized.notional > 0)) {

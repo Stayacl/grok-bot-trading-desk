@@ -87,11 +87,8 @@ function deployer(input: ScoreInput): { check: ScoreCheck; veto: boolean } {
     return { veto: true, check: { id: "deployer", label: "DEPLOYER", points: 0, max: MAX.deployer, passed: false, reason: "two rugs in the dev's older coins" } };
   }
   const score = input.rugScore;
-  if (score == null && /rugcheck indisponible|en attente/i.test(input.reason)) {
-    return { veto: false, check: { id: "deployer", label: "DEPLOYER", points: 4, max: MAX.deployer, passed: false, reason: "dev history unknown" } };
-  }
   if (score == null) {
-    return { veto: false, check: { id: "deployer", label: "DEPLOYER", points: 8, max: MAX.deployer, passed: true, reason: "no rug flagged" } };
+    return { veto: false, check: { id: "deployer", label: "DEPLOYER", points: 4, max: MAX.deployer, passed: false, reason: "dev history unknown" } };
   }
   if (score > 40) {
     return { veto: true, check: { id: "deployer", label: "DEPLOYER", points: 0, max: MAX.deployer, passed: false, reason: "two rugs in the dev's older coins" } };

@@ -76,7 +76,8 @@ async function paperScenario(): Promise<void> {
         liquidity: { usd: 80_000 },
         pairCreatedAt: Date.now() - 5 * 3_600_000,
         priceChange: { h1: 14, h24: 30 },
-        volume: { h24: 40_000 },
+        volume: { h1: 4_000, h24: 40_000 },
+        txns: { h1: { buys: 40, sells: 28 } },
       }]);
     }
     if (secret.length > 0 && url.includes(secret)) return json({ leaked: true }, 500);

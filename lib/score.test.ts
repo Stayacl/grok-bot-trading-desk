@@ -20,6 +20,23 @@ function coin(over: Partial<ScoreInput> = {}): ScoreInput {
   };
 }
 
+test("unknown rug, LP, and holders stay unsafe and under the buy line", () => {
+  const scored = scoreCoin(coin({
+    verdict: "PRUDENCE",
+    reason: "en attente RugCheck",
+    rugScore: null,
+    lpLockedPct: null,
+    topHolderPct: null,
+  }), 70);
+  assert.equal(scored.buy, false);
+  assert.ok(scored.score < 70, `score ${scored.score}`);
+  for (const id of ["deployer", "pool", "crowd"] as const) {
+    const check = scored.checks.find((item) => item.id === id);
+    assert.equal(check?.passed, false);
+    assert.ok((check?.points ?? 99) <= 4);
+  }
+});
+
 test("a clean memecoin clears 70 so a $10k book can still buy it", () => {
   const scored = scoreCoin(coin(), 70);
   assert.equal(scored.veto, false);
