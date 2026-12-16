@@ -5,6 +5,8 @@ export const DAILY_LOSS_CAP = 0.03;
 export const LOSS_COOLDOWN_MS = 24 * 3_600_000;
 export const GAP_MIN_LIQUIDITY = 40_000;
 export const GAP_MAX_IMPACT = 0.006;
+/** Above this, at the size we would have traded before any cut, the pool is too thin to enter. */
+export const GAP_IMPACT_SKIP = 0.015;
 /** Below this, a 0.6% impact plus the pool fee leaves too little of a +1.5R target to learn from. */
 export const GAP_MIN_NOTIONAL = 25;
 export const GAP_WICK_MULT = 0.75;
@@ -136,6 +138,12 @@ export function reentryBlocked(input: {
   }).length;
   if (buysToday >= MAX_BUYS_PER_DAY) return "re-entry already used today";
   return null;
+}
+
+/** A pool this thin at the uncapped size is skipped. Between 0.6% and this, the size is cut instead. */
+export function thinPoolSkip(fullSizeImpact: number): string | null {
+  if (!(fullSizeImpact > GAP_IMPACT_SKIP + 1e-12)) return null;
+  return `impact ${(fullSizeImpact * 100).toFixed(2)}% > 1.5% (pool trop mince)`;
 }
 
 /** Skip a buy that is likely to gap through its stop. Unknown wick or trade counts do not pass the check. */

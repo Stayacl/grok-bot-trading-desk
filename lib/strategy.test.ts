@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { capNotionalForImpact, notionalForRisk, planEntry, planExit } from "./costs";
+import { capNotionalForImpact, impactAtNotional, notionalForRisk, planEntry, planExit } from "./costs";
 import {
   atrPercent,
   cappedRiskPct,
@@ -13,6 +13,7 @@ import {
   regimeFromChanges,
   recentWickPct,
   riskSizeUsd,
+  thinPoolSkip,
   summarizePerformance,
 } from "./strategy";
 
@@ -102,6 +103,13 @@ test("a thin pool or a wick inside the stop is refused", () => {
     gapEntryBlock({ liquidityUsd: 80_000, wickPct: 0.04, stopPct: 0.08, buysH1: 30, sellsH1: 22 }),
     null,
   );
+});
+
+test("impact above 1.5% at the planned size is a thin pool", () => {
+  const atFull = impactAtNotional({ notional: 168, quoteNotional: 168, quoteImpact: 0.0382, liquidityUsd: 80_000 });
+  assert.ok(Math.abs(atFull - 0.0382) < 1e-9);
+  assert.equal(thinPoolSkip(atFull), "impact 3.82% > 1.5% (pool trop mince)");
+  assert.equal(thinPoolSkip(0.012), null);
 });
 
 test("a 2% quote is resized so the impact is 0.6%", () => {

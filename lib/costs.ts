@@ -10,6 +10,30 @@ export type FeeBreakdown = {
   fill: number;
 };
 
+function impactReserve(input: {
+  quoteNotional: number;
+  quoteImpact: number | null;
+  liquidityUsd: number;
+}): number | null {
+  if (input.quoteImpact != null && input.quoteImpact > 0 && input.quoteImpact < 0.95 && input.quoteNotional > 0) {
+    return (input.quoteNotional * (1 - input.quoteImpact)) / input.quoteImpact;
+  }
+  if (input.liquidityUsd > 0) return input.liquidityUsd / 2;
+  return null;
+}
+
+/** One-way impact of `notional` on the quote's implied reserve, or on half the pool. */
+export function impactAtNotional(input: {
+  notional: number;
+  quoteNotional: number;
+  quoteImpact: number | null;
+  liquidityUsd: number;
+}): number {
+  const reserve = impactReserve(input);
+  if (reserve == null || !(reserve > 0) || !(input.notional > 0)) return 1;
+  return input.notional / (reserve + input.notional);
+}
+
 /** Largest notional whose one-way impact is at most `cap`, using the quote's implied reserve or half the pool. */
 export function capNotionalForImpact(input: {
   desired: number;
@@ -19,12 +43,7 @@ export function capNotionalForImpact(input: {
   cap?: number;
 }): { notional: number; impactPct: number } {
   const cap = input.cap ?? 0.006;
-  let reserve: number | null = null;
-  if (input.quoteImpact != null && input.quoteImpact > 0 && input.quoteImpact < 0.95 && input.quoteNotional > 0) {
-    reserve = (input.quoteNotional * (1 - input.quoteImpact)) / input.quoteImpact;
-  } else if (input.liquidityUsd > 0) {
-    reserve = input.liquidityUsd / 2;
-  }
+  const reserve = impactReserve(input);
   if (reserve == null || !(reserve > 0) || !(cap > 0) || !(cap < 1) || !(input.desired > 0)) {
     return { notional: 0, impactPct: 1 };
   }

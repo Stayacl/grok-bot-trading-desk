@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { query, withLock, type Db } from "./db";
-import { capNotionalForImpact, describeFees, networkFeeUsd, notionalForRisk, planEntry, planExit, roundTripCostPct } from "./costs";
+import { capNotionalForImpact, describeFees, impactAtNotional, networkFeeUsd, notionalForRisk, planEntry, planExit, roundTripCostPct } from "./costs";
 import {
   applySell,
   gapThroughStop,
@@ -12,7 +12,7 @@ import {
 import { gateFor, previewBuyQuote, publicError, sendSwap } from "./live";
 import { scoreCandidate } from "./score";
 import { dumpPairCache, fetchCandleRisk, fetchSolPrice, hydratePairCache, quoteHeld, readRegime, scanMarket } from "./scanner";
-import { COST_MULTIPLE, GAP_MIN_NOTIONAL, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, gapEntryBlock, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent } from "./strategy";
+import { COST_MULTIPLE, GAP_MIN_NOTIONAL, cappedRiskPct, costGate, dailyLossHit, entryTier, expectedRoundTripPct, gapEntryBlock, heatAllows, heatUsd, reentryBlocked, riskSizeUsd, stopPercent, thinPoolSkip } from "./strategy";
 import { readWalletView, secretFlags } from "./wallet";
 
 type StateRow = {
@@ -481,6 +481,18 @@ async function maybeEnter(db: Db, settings: Settings) {
         maxRoundTripPct: settings.maxRoundTripPct,
       });
       await skip(db, symbol, probe.ok ? "impact too high" : skipReason(probe.reason), guess);
+      continue;
+    }
+    const fullImpact = impactAtNotional({
+      notional: sized.notional,
+      quoteNotional: guess,
+      quoteImpact: preview?.impactPct ?? null,
+      liquidityUsd: liquidity,
+    });
+    const thin = thinPoolSkip(fullImpact);
+    if (thin) {
+      openMints.delete(mint);
+      await skip(db, symbol, thin, sized.notional);
       continue;
     }
     const capped = capNotionalForImpact({
